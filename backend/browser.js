@@ -311,7 +311,7 @@ export class BrowserManager {
     return blocker?.needsTakeover || false;
   }
 
-  // Detect login/sign-in forms — only on dedicated login pages, not logged-in pages
+  // Detect login/sign-in forms — supports multi-step login (email-first, then password)
   async detectLoginForm() {
     if (!this.page) return null;
     try {
@@ -324,32 +324,40 @@ export class BrowserManager {
           "log out", "sign out", "logout", "signout",
           "my account", "my profile", "my network",
           "start a post", "messaging", "notifications",
+          "my courses", "my learning", "dashboard",
         ];
         if (loggedInSignals.some((s) => body.includes(s))) return null;
 
         // Must be a login-like page (URL or content)
-        const urlIsLogin = ["/login", "/signin", "/sign-in", "/sign_in", "/auth", "/session/new", "/sso"]
+        const urlIsLogin = ["/login", "/signin", "/sign-in", "/sign_in", "/auth", "/session", "/sso", "authmode=login", "authredir"]
           .some((s) => url.includes(s));
         const bodyIsLogin = [
           "forgot password", "forgot your password", "don't have an account",
           "create account", "new to ", "join now", "sign in with",
           "continue with google", "continue with microsoft",
+          "log in to", "sign in to", "welcome back",
+          "enter your email", "enter your password",
         ].some((s) => body.includes(s));
 
         if (!urlIsLogin && !bodyIsLogin) return null;
 
-        // Find visible password fields anywhere on page (not just in <form>)
         function isVis(el) {
           const r = el.getBoundingClientRect();
           const s = window.getComputedStyle(el);
           return r.width > 0 && r.height > 0 && s.display !== "none" && s.visibility !== "hidden";
         }
 
+        // Check for password fields first (standard login)
         const pwFields = Array.from(document.querySelectorAll('input[type="password"]')).filter(isVis);
-        if (pwFields.length === 0) return null;
 
-        // Find the container — form or nearest parent with multiple inputs
-        const container = pwFields[0].closest("form") || pwFields[0].closest("[class*='form'], [class*='login'], [class*='auth'], section, main, [role='main']") || pwFields[0].parentElement?.parentElement?.parentElement;
+        // Also check for email-only forms (multi-step login — email first, password next)
+        const emailFields = Array.from(document.querySelectorAll('input[type="email"], input[name="email"], input[name="username"], input[autocomplete="email"], input[autocomplete="username"]')).filter(isVis);
+
+        if (pwFields.length === 0 && emailFields.length === 0) return null;
+
+        // Find container from password field or email field
+        const anchor = pwFields[0] || emailFields[0];
+        const container = anchor.closest("form") || anchor.closest("[class*='form'], [class*='login'], [class*='auth'], section, main, [role='main']") || anchor.parentElement?.parentElement?.parentElement;
         if (!container) return null;
 
         const fields = [];
@@ -362,10 +370,8 @@ export class BrowserManager {
           const placeholder = inp.getAttribute("placeholder") || "";
           const ariaLabel = inp.getAttribute("aria-label") || "";
           const id = inp.getAttribute("id") || "";
-          // Build a user-friendly label
           let label = ariaLabel || placeholder || "";
           if (!label) {
-            // Check for associated <label>
             if (id) {
               const lbl = document.querySelector(`label[for="${id}"]`);
               if (lbl) label = lbl.textContent?.trim() || "";
@@ -375,25 +381,35 @@ export class BrowserManager {
           fields.push(label);
         }
 
+        // For email-only forms (no password visible), still return so vault can fill email
+        if (fields.length === 0 && emailFields.length > 0) {
+          fields.push("Email or username");
+        }
+        if (fields.length === 0 && pwFields.length > 0) {
+          fields.push("Password");
+        }
+
         if (fields.length === 0) return null;
-        return { fields };
+        return { fields, isMultiStep: pwFields.length === 0 && emailFields.length > 0 };
       });
     } catch {
       return null;
     }
   }
 
-  // Fill credentials into the login form
+  // Fill credentials into the login form — handles multi-step login
   async fillCredentials(creds) {
     if (!this.page) return;
 
     const credKeys = Object.keys(creds);
 
     // Determine which value is the password and which is username/email
+    // Skip internal keys like _save, _domain, _label
     let passwordValue = null;
     let usernameValue = null;
 
     for (const key of credKeys) {
+      if (key.startsWith("_")) continue;
       const lower = key.toLowerCase();
       if (lower.includes("pass")) {
         passwordValue = creds[key];
@@ -412,18 +428,45 @@ export class BrowserManager {
       } catch { /* try next strategy */ }
     }
 
-    // Strategy 2: Fill username/email field — try multiple approaches
+    // Strategy 2: Fill username/email field
     if (usernameValue) {
       const filled = await this._tryFillUsername(usernameValue);
       if (!filled) {
-        console.log("[Browser] Could not find username field, trying keyboard approach");
+        console.log("[Browser] Could not find username field");
       }
     }
 
-    // Wait a moment for form validation
     await new Promise((r) => setTimeout(r, 500));
 
-    // Submit — try clicking a sign-in button first, fall back to Enter
+    // Check if password is visible — if yes, fill it and submit
+    // If no password visible, this might be a multi-step login (email first)
+    const pwVisible = await this._visibleLocator(this.page.locator('input[type="password"]')).isVisible().catch(() => false);
+
+    if (!pwVisible && passwordValue) {
+      // Multi-step login — submit email first, wait for password field
+      await this._clickSubmitButton();
+      // Wait for password field to appear
+      try {
+        await this.page.waitForSelector('input[type="password"]', { state: "visible", timeout: 5000 });
+        await new Promise((r) => setTimeout(r, 500));
+        // Now fill password
+        const pwField = this._visibleLocator(this.page.locator('input[type="password"]'));
+        await pwField.fill(passwordValue, { timeout: 3000 });
+        await new Promise((r) => setTimeout(r, 300));
+        await this._clickSubmitButton();
+      } catch {
+        // Password field didn't appear — try Enter
+        await this.page.keyboard.press("Enter").catch(() => {});
+      }
+      return;
+    }
+
+    // Standard single-step login — submit
+    await this._clickSubmitButton();
+  }
+
+  async _clickSubmitButton() {
+    // Try submit button
     try {
       const submitBtn = this.page.locator('button[type="submit"], input[type="submit"]').first();
       if (await submitBtn.isVisible().catch(() => false)) {
@@ -432,9 +475,9 @@ export class BrowserManager {
       }
     } catch { /* ignore */ }
 
+    // Try sign-in/login/continue buttons
     try {
-      // Try clicking button with sign-in text
-      const signInTexts = ["sign in", "log in", "login", "submit", "continue"];
+      const signInTexts = ["sign in", "log in", "login", "submit", "continue", "next"];
       for (const text of signInTexts) {
         const btn = this._visibleLocator(this.page.getByRole("button", { name: new RegExp(text, "i") }));
         if (await btn.isVisible().catch(() => false)) {
@@ -444,7 +487,7 @@ export class BrowserManager {
       }
     } catch { /* ignore */ }
 
-    // Final fallback: press Enter
+    // Fallback: Enter
     try {
       await this.page.keyboard.press("Enter");
     } catch { /* ignore */ }

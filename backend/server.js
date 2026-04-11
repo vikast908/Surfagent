@@ -2,6 +2,7 @@ import { WebSocketServer } from "ws";
 import { BrowserManager } from "./browser.js";
 import { Agent } from "./agent.js";
 import { Logger } from "./logger.js";
+import { CredentialVault } from "./vault.js";
 import dotenv from "dotenv";
 
 dotenv.config();
@@ -28,6 +29,7 @@ const browser = new BrowserManager();
 let agent = new Agent(agentOpts);
 let currentTaskRunning = false;
 const logger = new Logger();
+const vault = new CredentialVault(process.env.VAULT_SECRET);
 
 async function init() {
   await browser.launch();
@@ -51,9 +53,14 @@ wss.on("connection", (ws) => {
     }
   };
 
-  browser.startStreaming((frame) => {
-    send("screenshot", frame);
-  }, 500);
+  // Helper to ensure screenshot streaming is always active
+  const ensureStreaming = () => {
+    browser.startStreaming((frame) => {
+      send("screenshot", frame);
+    }, 500);
+  };
+
+  ensureStreaming();
 
   send("status", { status: currentTaskRunning ? "running" : "idle" });
 
@@ -69,6 +76,23 @@ wss.on("connection", (ws) => {
     switch (msg.type) {
       case "ping": {
         send("pong", {});
+        break;
+      }
+
+      // ── Credential Vault ──────────────────────────────────────
+      case "vault_list": {
+        send("vault_list", { credentials: vault.list() });
+        break;
+      }
+      case "vault_save": {
+        vault.save(msg.domain, msg.label, msg.fields);
+        send("vault_list", { credentials: vault.list() });
+        send("agent_message", { content: `Credentials saved for ${msg.domain}.` });
+        break;
+      }
+      case "vault_delete": {
+        vault.delete(msg.id);
+        send("vault_list", { credentials: vault.list() });
         break;
       }
 
@@ -91,6 +115,7 @@ wss.on("connection", (ws) => {
         }
 
         currentTaskRunning = true;
+        ensureStreaming();
         logger.startSession(instruction);
 
         try {
@@ -121,9 +146,33 @@ wss.on("connection", (ws) => {
               send("action", { action: "blocker", status: "running", detail: "Blocker detected — click 'Take Control' to resolve it in the browser view" });
               send("takeover_ready", {});
             },
-            onLoginDetected: (fields) => {
+            onLoginDetected: async (fields) => {
               logger.logLoginDetected(fields, browser.getUrl());
-              send("login_detected", { fields });
+              // Check vault for saved credentials
+              const saved = vault.getForDomain(browser.getUrl());
+              if (saved.length > 0) {
+                const cred = saved[0];
+                send("agent_message", { content: `Using saved credentials for ${cred.domain}...` });
+                try {
+                  await browser.fillCredentials(cred.fields);
+                  ensureStreaming();
+                  send("agent_message", { content: "Credentials filled. Logging in..." });
+                  await new Promise((r) => setTimeout(r, 3000));
+                  // Check if still on login page — might need more time
+                  const stillLogin = await browser.detectLoginForm();
+                  if (stillLogin) {
+                    // Still on login — might be a CAPTCHA or error after submit
+                    send("agent_message", { content: "Login page still showing — may need manual intervention." });
+                    await new Promise((r) => setTimeout(r, 2000));
+                  }
+                  agent.resume();
+                } catch (err) {
+                  send("error", { message: `Auto-fill failed: ${err.message}` });
+                  send("login_detected", { fields });
+                }
+              } else {
+                send("login_detected", { fields });
+              }
             },
             logger,
           });
@@ -142,8 +191,14 @@ wss.on("connection", (ws) => {
       case "credentials": {
         try {
           await browser.fillCredentials(msg);
+          ensureStreaming();
           logger.logCredentialFill(true);
           send("agent_message", { content: "Credentials filled. Submitting..." });
+          // Save to vault if user opted in
+          if (msg._save && msg._domain) {
+            vault.save(msg._domain, msg._label || msg._domain, msg);
+            send("agent_message", { content: `Credentials saved for ${msg._domain}.` });
+          }
           await new Promise((r) => setTimeout(r, 2000));
           agent.resume();
         } catch (err) {
@@ -208,6 +263,7 @@ wss.on("connection", (ws) => {
           case "handback":
             agent.resume();
             logger.logHandback();
+            ensureStreaming();
             send("status", { status: currentTaskRunning ? "running" : "idle" });
             send("agent_message", { content: "Control returned to agent. Resuming..." });
             break;
@@ -219,7 +275,7 @@ wss.on("connection", (ws) => {
               agent = new Agent(agentOpts);
               await browser.close();
               await browser.launch();
-              browser.startStreaming((frame) => send("screenshot", frame), 500);
+              ensureStreaming();
               send("status", { status: "idle" });
               send("agent_message", { content: "Browser restarted successfully." });
             } catch (err) {

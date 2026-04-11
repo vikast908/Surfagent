@@ -17,6 +17,14 @@ export interface ChatMessage {
   steps?: StepEntry[];
 }
 
+export interface SavedCredential {
+  id: string;
+  domain: string;
+  label: string;
+  fields: string[];
+  createdAt: string;
+}
+
 interface ChatPanelProps {
   messages: ChatMessage[];
   steps: StepEntry[];
@@ -28,6 +36,10 @@ interface ChatPanelProps {
   agentStatus: string;
   credentialRequest: { fields: string[] } | null;
   onCredentialSubmit: (creds: Record<string, string>) => void;
+  savedCredentials: SavedCredential[];
+  onDeleteCredential: (id: string) => void;
+  onManageSavedCredentials: () => void;
+  currentUrl: string;
 }
 
 const StepItem = memo(function StepItem({ step }: { step: StepEntry }) {
@@ -86,17 +98,27 @@ function StepGroup({ steps }: { steps: StepEntry[] }) {
   );
 }
 
-function CredentialForm({ fields, onSubmit }: { fields: string[]; onSubmit: (creds: Record<string, string>) => void }) {
+function CredentialForm({ fields, onSubmit, currentUrl }: { fields: string[]; onSubmit: (creds: Record<string, string>) => void; currentUrl?: string }) {
   const [values, setValues] = useState<Record<string, string>>(() => {
     const init: Record<string, string> = {};
     fields.forEach((f) => (init[f] = ""));
     return init;
   });
+  const [saveToVault, setSaveToVault] = useState(true);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (Object.values(values).some((v) => !v.trim())) return;
-    onSubmit(values);
+    // Attach save flag and domain
+    let domain = "";
+    try { domain = new URL(currentUrl || "").hostname.replace("www.", ""); } catch { /* ignore */ }
+    const payload: any = { ...values };
+    if (saveToVault && domain) {
+      payload._save = true;
+      payload._domain = domain;
+      payload._label = domain;
+    }
+    onSubmit(payload);
   };
 
   const fieldLabel = (f: string) => {
@@ -124,7 +146,7 @@ function CredentialForm({ fields, onSubmit }: { fields: string[]; onSubmit: (cre
           </svg>
         </div>
         <div className="flex-1 bg-bg-elevated/50 rounded-card px-4 py-3 border border-border-subtle space-y-3">
-          <p className="text-[11px] text-text-muted">Credentials are sent directly to the browser and never stored.</p>
+          <p className="text-[11px] text-text-muted">Credentials are encrypted and stored locally. Never sent to any server.</p>
           {fields.map((field) => (
             <div key={field}>
               <label className="block text-xs font-medium text-text-secondary mb-1">{fieldLabel(field)}</label>
@@ -138,6 +160,11 @@ function CredentialForm({ fields, onSubmit }: { fields: string[]; onSubmit: (cre
               />
             </div>
           ))}
+          <label className="flex items-center gap-2 cursor-pointer">
+            <input type="checkbox" checked={saveToVault} onChange={(e) => setSaveToVault(e.target.checked)}
+              className="w-3.5 h-3.5 rounded accent-accent" />
+            <span className="text-[11px] text-text-muted">Save credentials for next time</span>
+          </label>
           <button type="submit" disabled={Object.values(values).some((v) => !v.trim())}
             className="w-full py-2 text-sm font-medium rounded-btn bg-accent text-white hover:bg-accent-hover disabled:opacity-40 disabled:cursor-not-allowed transition-colors duration-150">
             Sign In
@@ -156,7 +183,7 @@ const EXAMPLE_TASKS = [
 
 export default function ChatPanel({
   messages, steps, onSendMessage, onClearChat, onExportLog, isConnected, isRunning, agentStatus,
-  credentialRequest, onCredentialSubmit,
+  credentialRequest, onCredentialSubmit, savedCredentials, onDeleteCredential, onManageSavedCredentials, currentUrl,
 }: ChatPanelProps) {
   const [input, setInput] = useState("");
   const endRef = useRef<HTMLDivElement>(null);
@@ -173,7 +200,7 @@ export default function ChatPanel({
   };
 
   return (
-    <div className="flex flex-col h-full">
+    <div className="flex flex-col flex-1 min-h-0">
       {/* Messages */}
       <div className="flex-1 overflow-y-auto px-5 py-4">
         {messages.length === 0 && steps.length === 0 && (
@@ -238,7 +265,7 @@ export default function ChatPanel({
                           </div>
                         )}
                         <div className="group relative">
-                      <p className="text-sm text-text-secondary whitespace-pre-wrap leading-relaxed pr-6">{msg.content}</p>
+                      <p className="text-[10px] text-text-secondary whitespace-pre-wrap leading-relaxed pr-6">{msg.content}</p>
                       <button onClick={() => { navigator.clipboard.writeText(msg.content); }}
                         title="Copy" className="absolute top-0 right-0 opacity-0 group-hover:opacity-100 p-1 rounded text-text-muted hover:text-text-secondary transition-opacity">
                         <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
@@ -274,7 +301,7 @@ export default function ChatPanel({
 
           {/* Credential form */}
           {credentialRequest && (
-            <CredentialForm fields={credentialRequest.fields} onSubmit={onCredentialSubmit} />
+            <CredentialForm fields={credentialRequest.fields} onSubmit={onCredentialSubmit} currentUrl={currentUrl} />
           )}
         </div>
         <div ref={endRef} />

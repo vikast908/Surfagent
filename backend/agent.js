@@ -28,11 +28,23 @@ TERMINAL:
 16. captcha_detected — { "type": "captcha_detected", "params": { "reason": "..." } }
 17. needs_user — { "type": "needs_user", "params": { "reason": "..." } }
 
+## CRITICAL RULES
+
+1. ONLY use selectors/text that appear in the CURRENT page state. NEVER guess selectors from memory.
+2. If the page state shows a11y: [textbox] "Search", use { "type": "type", "params": { "label": "Search", "text": "..." } }
+3. If the page state shows el: in "Search" [...], use { "type": "type", "params": { "placeholder": "Search", "text": "..." } }
+4. NEVER use selectors like "Google Search", "Search the web", etc. unless they appear in the actual page state provided to you.
+5. When an action fails, READ the page state again and pick a DIFFERENT selector that actually exists.
+6. NEVER return needs_user for login IMMEDIATELY. First navigate to the site, look at the actual page. Only return needs_user if you ACTUALLY SEE a login form (password field, "Sign in" page). Many sites have content accessible without login.
+7. If the user says "login using saved credential", navigate to the site's login page FIRST (click Sign In, or go to /login), THEN return needs_user. The system will auto-fill from saved credentials.
+8. ALWAYS try to perform the task WITHOUT logging in first. Only request login when the site actually blocks you.
+
 ## How Websites Work — Pattern Knowledge
 
 ### Page = State Machine
 Every page has: URL + DOM tree + visible UI + interactive elements.
 After every action, the state changes. Always observe what changed before planning next.
+ALWAYS base your actions on the CURRENT page state, not on your training knowledge of what a website looks like.
 
 ### Page State Format (compressed)
 The page state uses compressed encoding to minimize tokens:
@@ -697,7 +709,56 @@ export class Agent {
         if (action.type === "needs_user") {
           const reason = (action.params?.reason || "").toLowerCase();
           if (reason.includes("login") || reason.includes("sign in") || reason.includes("credential") || reason.includes("password")) {
+            // First: check if user is ALREADY logged in — LLM may be wrong
+            const alreadyLoggedIn = await browser.page?.evaluate(() => {
+              const body = document.body?.innerText?.toLowerCase() || "";
+              const signals = ["log out", "sign out", "logout", "signout", "my account", "my profile",
+                "my network", "start a post", "messaging", "notifications", "my courses", "my learning",
+                "dashboard", "home feed", "write a post"];
+              return signals.some((s) => body.includes(s));
+            }).catch(() => false);
+
+            if (alreadyLoggedIn) {
+              // User IS logged in — LLM hallucinated. Skip and continue.
+              onAction("info", "done", "Already logged in — skipping login request");
+              break;
+            }
+
             const loginForm = await browser.detectLoginForm();
+            if (!loginForm) {
+              // No login form visible — try clicking "Sign In" / "Log In" on the page to get to the login form
+              this._loginNavAttempts = (this._loginNavAttempts || 0) + 1;
+              if (this._loginNavAttempts <= 2) {
+                onAction("info", "running", "No login form found — clicking Sign In link");
+                try {
+                  // Try to find and click a sign-in link/button
+                  const signInTexts = ["Sign in", "Log in", "Login", "Sign In", "Log In"];
+                  let clicked = false;
+                  for (const text of signInTexts) {
+                    const el = this._visibleLocator ? null : null; // Can't use browser helpers here directly
+                    try {
+                      await browser.execute({ type: "click", params: { text } });
+                      clicked = true;
+                      break;
+                    } catch { continue; }
+                  }
+                  if (!clicked) {
+                    // Try common login URLs
+                    const url = browser.getUrl();
+                    const domain = new URL(url).origin;
+                    await browser.execute({ type: "goto", params: { url: domain + "/login" } });
+                  }
+                  await new Promise((r) => setTimeout(r, 2000));
+                } catch { /* ignore */ }
+                break; // Re-check after navigation
+              }
+              // Tried twice, give up and ask user
+              onAction("needs_user", "running", "Could not find login page — use Take Control");
+              if (onCaptcha) await onCaptcha();
+              await this.waitWhilePaused();
+              if (this.stopped) break;
+              break;
+            }
             if (loginForm && onLoginDetected) {
               this._loginAttemptedUrls.add(browser.getUrl());
               onAction("login", "running", "Login required");

@@ -1,99 +1,123 @@
-# SurfAgent
+<p align="center">
+  <img src="https://img.shields.io/badge/SurfAgent-AI%20Browser%20Agent-4F46E5?style=for-the-badge&logo=google-chrome&logoColor=white" alt="SurfAgent" />
+</p>
 
-AI-powered browser automation agent. Give it a task in plain English, watch it execute in a real browser, and take control when needed.
+<h1 align="center">SurfAgent</h1>
 
-Built with Next.js, Playwright, and LLM APIs (OpenAI / Anthropic).
+<p align="center">
+  <strong>AI-powered browser automation agent that understands the web.</strong><br/>
+  Give it a task in plain English. Watch it execute in a real browser. Take control when needed.
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Next.js-14-000000?style=flat-square&logo=next.js" alt="Next.js" />
+  <img src="https://img.shields.io/badge/Playwright-Chromium-2EAD33?style=flat-square&logo=playwright" alt="Playwright" />
+  <img src="https://img.shields.io/badge/OpenAI-GPT--4o-412991?style=flat-square&logo=openai" alt="OpenAI" />
+  <img src="https://img.shields.io/badge/Anthropic-Claude-D97706?style=flat-square" alt="Anthropic" />
+  <img src="https://img.shields.io/badge/TypeScript-Ready-3178C6?style=flat-square&logo=typescript" alt="TypeScript" />
+  <img src="https://img.shields.io/badge/License-MIT-green?style=flat-square" alt="MIT License" />
+</p>
+
+<p align="center">
+  <a href="#quick-start">Quick Start</a> &bull;
+  <a href="#features">Features</a> &bull;
+  <a href="#how-it-works">How It Works</a> &bull;
+  <a href="#architecture">Architecture</a> &bull;
+  <a href="#token-compression">Token Compression</a> &bull;
+  <a href="#credential-vault">Credential Vault</a>
+</p>
 
 ---
 
 ## What It Does
 
-SurfAgent runs a headless browser, takes your natural language instructions, and executes them step by step — navigating websites, filling forms, clicking buttons, searching, and more. You see everything happening live via screenshot streaming, and can take manual control at any point to handle CAPTCHAs, logins, or anything the agent can't do alone.
+SurfAgent runs a headless Chromium browser, takes your natural language instructions, and executes them step by step. It navigates websites, fills forms, clicks buttons, handles logins, and completes complex multi-step workflows — all while you watch live via screenshot streaming.
 
-### Core Capabilities
-
-- **Natural language task execution** — "Go to LinkedIn and search for product manager jobs in Mumbai"
-- **Live browser streaming** — JPEG screenshots at 2fps streamed via WebSocket
-- **Interactive manual control** — Click, scroll, and type directly on the browser view
-- **Smart login handling** — Detects login forms, shows credential prompt in chat, fills securely
-- **CAPTCHA/blocker detection** — Auto-detects 30+ blocker types, pauses for user intervention
-- **Accessibility tree selection** — Uses Playwright's a11y API for reliable element targeting
-- **17 action types** — goto, click, type, hover, scroll, type_slowly, select_option, switch_tab, set_viewport, wait_for_network, check_validation, dismiss_overlay, and more
-- **Session logging** — Every action logged with timestamps, metrics, and error traces
+When it hits a CAPTCHA, needs login credentials, or encounters something it can't handle — it pauses and lets you take control directly from the web UI. Click on the screenshot to interact, solve the problem, and hand back.
 
 ---
 
-## Architecture
-
-```
-frontend/                    Next.js + Tailwind CSS
-  src/app/page.tsx           Main page — state management, WebSocket, UI composition
-  src/components/
-    ChatPanel.tsx            Chat with steps, credential forms, example tasks
-    BrowserView.tsx          Interactive browser view with click/scroll/type forwarding
-  src/hooks/
-    useWebSocket.ts          Auto-reconnecting WebSocket with heartbeat
-
-backend/                     Node.js
-  server.js                  WebSocket server — routes messages, manages browser/agent lifecycle
-  agent.js                   LLM agent loop — planning, execution, recovery, meta-reasoning
-  browser.js                 Playwright browser manager — actions, detection, a11y snapshots
-  logger.js                  Session logging — JSON + human-readable summaries
-```
-
----
-
-## Setup
-
-### Prerequisites
-
-- Node.js 18+
-- npm
-
-### Install
+## Quick Start
 
 ```bash
-# Clone the repo
-git clone https://github.com/your-username/SurfAgent.git
-cd SurfAgent
+# Clone
+git clone https://github.com/vikast908/Surfagent.git
+cd Surfagent
 
-# Install backend
+# Backend
 cd backend
 npm install
 npx playwright install chromium
+cp .env.example .env  # Add your API key
 
-# Install frontend
+# Frontend
 cd ../frontend
 npm install
+
+# Run (two terminals)
+cd backend && npm run dev     # Terminal 1
+cd frontend && npm run dev    # Terminal 2
+
+# Open http://localhost:3000
 ```
 
-### Configure
-
-Edit `backend/.env`:
-
+**Set your API key** in `backend/.env`:
 ```env
-# Pick one provider
-LLM_PROVIDER=openai        # or "anthropic"
-
-ANTHROPIC_API_KEY=sk-ant-...
-OPENAI_API_KEY=sk-proj-...
-
-PORT=8080
+LLM_PROVIDER=openai
+OPENAI_API_KEY=sk-...
+VAULT_SECRET=your-strong-secret-here
 ```
 
-### Run
+---
 
-Terminal 1 (backend):
-```bash
-cd backend && npm run dev
-```
+## Features
 
-Terminal 2 (frontend):
-```bash
-cd frontend && npm run dev
-```
+### Core
 
-Open **http://localhost:3000**
+| Feature | Description |
+|---------|-------------|
+| **Natural Language Tasks** | "Go to LinkedIn and search for product manager jobs in Mumbai" |
+| **Live Browser Stream** | JPEG screenshots at 2fps via WebSocket |
+| **Interactive Manual Control** | Click, scroll, type directly on the browser screenshot |
+| **17 Action Types** | goto, click, type, hover, scroll, type_slowly, select_option, switch_tab, set_viewport, wait_for_network, check_validation, dismiss_overlay, and more |
+| **Accessibility Tree** | Uses Playwright's a11y API for reliable element targeting |
+| **Multi-Provider LLM** | OpenAI (GPT-4o) or Anthropic (Claude Sonnet) |
+
+### Smart Automation
+
+| Feature | Description |
+|---------|-------------|
+| **30+ Blocker Detection** | CAPTCHA, login walls, payment flows, OAuth, OTP, file uploads |
+| **Auto Login with Vault** | Encrypted credential storage, auto-fills on login pages |
+| **Multi-Step Login** | Handles email-first → password-next flows (Google, Coursera) |
+| **Sensitive Action Guard** | Pauses before clicking delete, purchase, checkout, pay |
+| **Stuck Detection** | Detects when page hasn't changed, warns LLM to change approach |
+| **Failed Action Memory** | Tracks what failed, prevents LLM from repeating mistakes |
+| **Validation Error Detection** | Reads form errors, feeds to LLM for re-fill |
+
+### Context & Cost Management
+
+| Feature | Description |
+|---------|-------------|
+| **Context Window Management** | Tiered memory with Task Ledger — never runs out of context |
+| **TurboQuant Compression** | ~70% fewer tokens per page state |
+| **Differential Encoding** | Only sends changed elements between steps |
+| **Session Logging** | Every action logged with timestamps, metrics, error traces |
+
+### UI / UX
+
+| Feature | Description |
+|---------|-------------|
+| **Resizable Panels** | Drag divider between chat and browser |
+| **New Chat** | One-click to start fresh |
+| **Settings Panel** | Manage saved credentials (add, edit, delete) |
+| **Task Persistence** | Messages saved to localStorage across sessions |
+| **Click Feedback** | Purple ripple on screenshot clicks |
+| **Sound Notifications** | Tone on task complete/fail |
+| **Export Session** | Download chat as JSON |
+| **Editable URL Bar** | Type a URL and navigate directly |
+| **Keyboard Shortcuts** | Escape to hand back control |
+| **Reconnection Toast** | Notifies when WebSocket recovers |
 
 ---
 
@@ -103,63 +127,32 @@ Open **http://localhost:3000**
 
 ```
 User instruction
-  -> LLM plans next 1-3 actions
-    -> Execute each action in browser
-      -> Capture page state (DOM + accessibility tree)
-        -> Check for blockers (CAPTCHA, login, payment)
-          -> Feed result back to LLM
-            -> Repeat until done
+  → LLM plans 1-3 actions
+    → Validate actions (skip malformed ones)
+      → Check for blockers (CAPTCHA, login, payment)
+        → Execute in browser with 60s timeout
+          → Capture page state (DOM + accessibility tree)
+            → Compress state (~70% token reduction)
+              → Feed back to LLM
+                → Repeat until done or max steps
 ```
-
-### Blocker Handling
-
-The agent detects 30+ blocker types across two categories:
-
-**Auto-takeover (pauses agent, lets you interact):**
-- CAPTCHA / reCAPTCHA / hCaptcha / Cloudflare Turnstile
-- Login pages (shows credential form in chat)
-- Payment flows (Stripe, Razorpay, PayPal iframes)
-- OAuth / OTP / magic link authentication
-- File upload requirements
-- SSL errors, proxy blocks, mobile-only pages
-
-**Auto-handled (agent resolves itself):**
-- Cookie banners and overlays — dismissed automatically
-- Lazy-loaded content — scrolls to trigger loading
-- Stale DOM / hydration pending — waits and retries
-- Element covered by overlay — dismisses and retries
-- Redirect loops — detects and breaks out
 
 ### Element Selection Strategy
 
-The agent uses multiple strategies in priority order:
+The agent uses multiple strategies per attempt, rotating on failure:
 
-1. **Accessibility tree** — `[button] "Apply Now"`, `[textbox] "Search"` — most reliable
-2. **Text content** — `getByText("Sign In")`
-3. **Role + name** — `getByRole("link", { name: "Jobs" })`
-4. **Aria-label** — `[aria-label="Search"]`
-5. **Placeholder** — `getByPlaceholder("Search...")`
-6. **CSS selector** — last resort, least reliable
-
-Each click retries with a different strategy per attempt. Hidden elements are filtered out. Human-like delays are added between actions.
-
-### Smart Features
-
-| Feature | How It Works |
-|---------|-------------|
-| **Context window management** | Tiered memory with Task Ledger prevents token overflow on unlimited-length tasks (see below) |
-| **TurboQuant compression** | Page state compressed ~70% using element shorthand, dedup, and differential encoding |
-| **Stuck detection** | If URL + title unchanged for 2+ steps, warns LLM to try a different approach |
-| **Goal drift detection** | If 5+ different domains visited in 6 steps, warns LLM to stay focused |
-| **Failed action memory** | Every failed action is tracked and injected as "do NOT repeat" context |
-| **Sensitive action confirmation** | Auto-pauses before clicking delete, purchase, checkout, pay — user must confirm |
-| **Validation error detection** | Reads HTML5 validation + visible error messages, feeds to LLM for re-fill |
-| **Redirect loop detection** | Tracks navigation history, breaks out if URLs alternate |
-| **Tool timeout + metrics** | Every action wrapped with 60s timeout, duration tracked in logs |
+```
+1. Accessibility tree  →  [button] "Apply Now"       (most reliable)
+2. Visible text match  →  getByText("Sign In")
+3. Role + name         →  getByRole("link", "Jobs")
+4. Aria-label          →  [aria-label="Search"]
+5. Placeholder         →  getByPlaceholder("Search")
+6. CSS selector        →  button.submit              (last resort)
+```
 
 ### Context Window Management
 
-The agent never runs out of context, even on tasks with 50+ steps:
+The agent never runs out of context, even on 50+ step tasks:
 
 ```
 ┌──────────────────────────────────────────┐
@@ -174,98 +167,93 @@ The agent never runs out of context, even on tasks with 50+ steps:
 └──────────────────────────────────────────┘
 ```
 
-When conversation exceeds budget:
-1. Old messages are parsed into structured **Task Ledger** entries (pages visited, actions taken, outcomes)
-2. Old messages are dropped, only last 4-6 kept in full
-3. Ledger is injected as compact context so LLM knows what happened before
-4. If still over budget, page state is trimmed to fit
-5. Ledger itself is capped at 30 steps — older steps summarized as count
+When conversation exceeds budget, old messages are parsed into a structured **Task Ledger** (pages visited, actions taken, outcomes) and dropped. The LLM always knows what happened before.
 
 ### Token Compression (TurboQuant-Inspired)
 
-Inspired by [Google's TurboQuant](https://research.google/blog/turboquant-redefining-ai-efficiency-with-extreme-compression/) compression philosophy — keep the "direction" (what an element IS), drop the "magnitude" (verbose attributes):
+Inspired by [Google's TurboQuant](https://research.google/blog/turboquant-redefining-ai-efficiency-with-extreme-compression/) — keep the signal, drop the noise:
 
-| Technique | Before | After | Savings |
-|-----------|--------|-------|---------|
-| Element shorthand | `<button role="button" type="submit" name="login" aria-label="Sign In">Sign In</button>` | `btn "Sign In" [submit]` | 73% |
-| JSON key compression | `title`, `url`, `pageType`, `headings` | `t`, `u`, `pt`, `h` | 15% |
-| Deduplication | 120 elements (many duplicates) | ~80 unique elements | 33% |
-| Differential encoding | Full element list every step | Only new/changed elements + `unchanged: 45` | 50% |
-| Priority ordering | All elements mixed | On-screen first, offscreen capped at 20 | 40% |
+| Technique | Example | Savings |
+|-----------|---------|---------|
+| Element shorthand | `<button role="button" type="submit" aria-label="Sign In">Sign In</button>` → `btn "Sign In" [submit]` | 73% |
+| JSON key compression | `title, url, pageType` → `t, u, pt` | 15% |
+| Deduplication | 120 elements → ~80 unique | 33% |
+| Differential encoding | Full list → only new/changed + `unchanged: 45` | 50% |
 
-**Net result:** ~70% fewer tokens per page state = ~70% cost reduction on the largest payload. Over a 20-step task, saves ~42,000 tokens.
-
----
-
-## Manual Control
-
-Click **Take Control** to interact with the browser directly from the web UI:
-
-- **Click** — Click anywhere on the screenshot, coordinates mapped to browser viewport
-- **Scroll** — Mouse wheel scrolls the real page
-- **Type** — Keyboard input forwarded to the browser
-- **Type bar** — Paste text or use Enter/Tab buttons
-- **URL bar** — Click to edit, type a URL, press Enter to navigate
-- **Hand back** — Click the button or press `Escape` to return control to the agent
-
-A purple ripple animation confirms each click.
+**Result:** ~70% fewer tokens per step = ~70% cost reduction on page state payloads.
 
 ---
 
-## UI Features
+## Credential Vault
 
-- **Resizable panels** — Drag the divider between chat and browser
-- **Task persistence** — Messages saved to localStorage, survive page refresh
-- **Example tasks** — Clickable suggestions on the empty state
-- **Collapsible step groups** — Completed steps auto-collapse, click to expand
-- **Task separators** — Visual dividers between different task runs
-- **Copy responses** — Hover over agent messages to reveal copy button
-- **Export session** — Download full session as JSON
-- **Sound notifications** — Subtle tone when task completes or fails
-- **Reconnection toast** — "Reconnected" notification after WebSocket recovery
-- **Clear chat** — Clears messages and localStorage
+Encrypted local credential storage for auto-login:
 
----
+- **AES-256-GCM** encryption at rest
+- **Auto-fill** when login page detected — matches by domain
+- **Multi-step login** support (email-first, then password)
+- **Never sent to LLM** — credentials go directly to browser
+- **Settings panel** in UI — add, edit, delete saved logins
+- **Save on login** — checkbox to save credentials when entering them
 
-## Session Logs
-
-Every task run is logged to `backend/logs/`:
-
-- **`{timestamp}.json`** — Full structured log with every action, LLM response, error, page state
-- **`{timestamp}.summary.txt`** — Human-readable summary with step list, errors, duration
-
-Example summary:
 ```
-=== SurfAgent Session Summary ===
-Task: go to linkedin and search for SPM jobs
-Status: completed
-Duration: 45.2s
-Actions: 12
-Errors: 1
+Settings (gear icon) → + Add
+  Domain: linkedin.com
+  Username: your-email
+  Password: ••••••••
+  [Save Credentials]
+```
 
-Failed Actions:
-  - Click "Sign in": element not visible (https://linkedin.com)
+Next time the agent hits LinkedIn login → auto-fills from vault → continues task.
 
-Steps:
-  -> Navigate to https://linkedin.com
-    v Navigated to https://linkedin.com
-  -> Click "Jobs"
-    v Clicked on text "Jobs"
-  -> Type "SPM" into Search
-    v Typed "SPM" into Search
+---
+
+## Architecture
+
+```
+SurfAgent/
+├── backend/
+│   ├── server.js          WebSocket server — routes messages, manages lifecycle
+│   ├── agent.js           LLM agent loop — planning, execution, recovery
+│   ├── browser.js         Playwright — 17 actions, a11y tree, blocker detection
+│   ├── logger.js          Session logging with async batched writes
+│   ├── vault.js           AES-256-GCM encrypted credential storage
+│   ├── logs/              Session logs (gitignored)
+│   └── .env               API keys + vault secret (gitignored)
+│
+├── frontend/
+│   ├── src/app/
+│   │   ├── page.tsx       Main page — state, WebSocket, resizable layout
+│   │   ├── layout.tsx     Root layout
+│   │   └── globals.css    Animations, ripple effects
+│   ├── src/components/
+│   │   ├── ChatPanel.tsx  Chat, steps, credentials, examples, copy, export
+│   │   └── BrowserView.tsx Interactive browser with click/scroll/type
+│   ├── src/hooks/
+│   │   └── useWebSocket.ts Auto-reconnecting WebSocket with heartbeat
+│   └── tailwind.config.ts Calm Intelligence design system
+│
+├── plan.md                Build plan
+├── prd.txt                Product requirements
+└── design.txt             Design system spec
 ```
 
 ---
 
 ## Design System
 
-Uses the **Calm Intelligence v2** design system:
+**Calm Intelligence v2** — designed for AI agent interfaces.
 
-- Deep dark background (`#0B0F14`) — no pure black
-- Single accent color (Indigo `#4F46E5`) — color = state, not decoration
-- Inter for UI, JetBrains Mono for logs/code
-- 150-200ms functional animations only
-- State-aware UI: green = running, amber = paused/warning, red = error
+| Token | Value | Usage |
+|-------|-------|-------|
+| `bg` | `#0B0F14` | Primary background |
+| `surface` | `#111827` | Panels, cards |
+| `elevated` | `#1F2937` | Inputs, hover states |
+| `accent` | `#4F46E5` | Primary actions, focus |
+| `success` | `#22C55E` | Completed, connected |
+| `warning` | `#F59E0B` | Paused, Take Control |
+| `error` | `#EF4444` | Failed, Stop |
+
+Typography: **Inter** for UI, **JetBrains Mono** for logs/code. Animations: 150-200ms, functional only.
 
 ---
 
@@ -274,50 +262,75 @@ Uses the **Calm Intelligence v2** design system:
 | Layer | Technology |
 |-------|-----------|
 | Frontend | Next.js 14, React 18, Tailwind CSS, TypeScript |
-| Backend | Node.js, ES Modules |
-| Browser | Playwright (Chromium) |
-| LLM | OpenAI (gpt-4o) or Anthropic (Claude Sonnet) |
-| Communication | WebSocket with heartbeat |
+| Backend | Node.js (ES Modules) |
+| Browser | Playwright (Chromium, headless) |
+| LLM | OpenAI GPT-4o / Anthropic Claude Sonnet |
+| Communication | WebSocket with 30s heartbeat |
 | Streaming | JPEG screenshots at 2fps |
+| Encryption | AES-256-GCM (Node.js crypto) |
 
 ---
 
-## Project Structure
+## Session Logs
 
+Every task logged to `backend/logs/`:
+
+**JSON log** — full structured record:
+```json
+{
+  "sessionId": "2026-04-11T14-30-22_a3f2",
+  "task": "go to linkedin and search for PM jobs",
+  "entries": [
+    { "type": "action", "action": "goto", "detail": "Navigate to linkedin.com" },
+    { "type": "action_result", "status": "done", "result": "Navigated [450ms]" },
+    { "type": "action_error", "error": "element not visible", "pageUrl": "..." }
+  ]
+}
 ```
-SurfAgent/
-  backend/
-    server.js          WebSocket server, task routing, browser actions
-    agent.js           LLM agent loop with 200-line system prompt
-    browser.js         Playwright manager — 17 action types, a11y tree, blocker detection
-    logger.js          Session logging with async batched writes
-    logs/              Session log files (gitignored)
-    .env               API keys (gitignored)
-    package.json
 
-  frontend/
-    src/
-      app/
-        page.tsx       Main page — all state, WebSocket handlers, resizable layout
-        layout.tsx     Root layout
-        globals.css    Animations, scrollbar, ripple effects
-      components/
-        ChatPanel.tsx  Chat with steps, credentials, examples, copy, export
-        BrowserView.tsx Interactive browser with click/scroll/type forwarding
-      hooks/
-        useWebSocket.ts Auto-reconnecting WebSocket with heartbeat
-    tailwind.config.ts Calm Intelligence color system
-    .env.local         WebSocket URL
-    package.json
-
-  plan.md              Build plan
-  prd.txt              Product requirements
-  design.txt           Design system spec
-  .gitignore
+**Summary file** — human-readable:
 ```
+=== SurfAgent Session Summary ===
+Task: go to linkedin and search for PM jobs
+Status: completed | Duration: 45.2s | Actions: 12 | Errors: 1
+```
+
+---
+
+## Edge Cases Handled
+
+| Category | What's Covered |
+|----------|---------------|
+| Custom UI | React Select, custom dropdowns, shadow DOM |
+| Typeahead | Slow typing with suggestion wait |
+| Hover menus | Hover action to reveal hidden content |
+| Multi-tab | New tab detection, switch, close |
+| Mobile layouts | Viewport switching |
+| Infinite scroll | Scroll + lazy load detection |
+| Form validation | HTML5 + visible error detection |
+| Redirect loops | URL history tracking |
+| Anti-automation | Human-like delays, stealth flags |
+| Payment iframes | Stripe/Razorpay/PayPal detection |
+| OAuth/OTP/Magic Link | Auth type detection + user handoff |
+
+---
+
+## Contributing
+
+1. Fork the repo
+2. Create a feature branch
+3. Make your changes
+4. Submit a PR
 
 ---
 
 ## License
 
 MIT
+
+---
+
+<p align="center">
+  Built with Playwright, Next.js, and LLM APIs.<br/>
+  <sub>If the agent understands how websites work, it can operate on any site.</sub>
+</p>

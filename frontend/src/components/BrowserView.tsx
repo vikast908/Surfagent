@@ -100,46 +100,44 @@ export default function BrowserView({
 
   return (
     <div className="flex flex-col h-full bg-bg-surface rounded-xl border border-border-subtle overflow-hidden">
-      {/* URL bar + controls */}
-      <div className="flex items-center gap-2 px-3 py-2 bg-bg border-b border-border-subtle">
-        {/* Editable URL bar */}
+      {/* Controls row */}
+      <div style={{ display: "flex", alignItems: "center", gap: "6px", padding: "8px 12px", background: "#1F2937", borderBottom: "1px solid #374151", flexWrap: "wrap" }}>
+        <span style={{ width: 8, height: 8, borderRadius: "50%", background: isConnected ? "#22C55E" : "#EF4444", marginRight: 4 }} />
+        {agentStatus === "running" && (
+          <button onClick={onPause} style={{ padding: "5px 12px", fontSize: 11, fontWeight: 600, borderRadius: 6, background: "rgba(245,158,11,0.25)", color: "#F59E0B", border: "1px solid rgba(245,158,11,0.5)", cursor: "pointer" }}>Pause</button>
+        )}
+        {agentStatus === "paused" && !isManualMode && (
+          <button onClick={onResume} style={{ padding: "5px 12px", fontSize: 11, fontWeight: 600, borderRadius: 6, background: "rgba(34,197,94,0.25)", color: "#22C55E", border: "1px solid rgba(34,197,94,0.5)", cursor: "pointer" }}>Resume</button>
+        )}
+        {!isManualMode ? (
+          <button onClick={onToggleManual} style={{ padding: "5px 12px", fontSize: 11, fontWeight: 600, borderRadius: 6, background: "rgba(245,158,11,0.25)", color: "#F59E0B", border: "1px solid rgba(245,158,11,0.5)", cursor: "pointer" }}>Take Control</button>
+        ) : (
+          <button onClick={onHandBack} style={{ padding: "5px 12px", fontSize: 11, fontWeight: 700, borderRadius: 6, background: "#4F46E5", color: "#fff", border: "none", cursor: "pointer" }}>Hand Back</button>
+        )}
+        {isActive && (
+          <button onClick={onStop} style={{ padding: "5px 12px", fontSize: 11, fontWeight: 600, borderRadius: 6, background: "rgba(239,68,68,0.25)", color: "#EF4444", border: "1px solid rgba(239,68,68,0.5)", cursor: "pointer" }}>Stop</button>
+        )}
+        <button onClick={onRestartBrowser} title="Restart" style={{ padding: "4px 8px", fontSize: 11, borderRadius: 6, background: "transparent", color: "#9CA3AF", border: "1px solid #374151", cursor: "pointer" }}>
+          <svg style={{ width: 14, height: 14 }} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+            <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+          </svg>
+        </button>
+      </div>
+
+      {/* URL bar — separate row */}
+      <div className="flex items-center px-3 py-1 bg-bg border-b border-border-subtle">
         {editingUrl ? (
           <form onSubmit={handleUrlSubmit} className="flex-1 min-w-0">
             <input type="text" value={urlInput} onChange={(e) => setUrlInput(e.target.value)}
-              onBlur={() => setEditingUrl(false)} autoFocus
-              placeholder="Enter URL..."
-              className="w-full bg-bg-elevated rounded-lg px-3 py-1.5 text-[12px] font-mono text-text-primary border border-accent/50 focus:outline-none" />
+              onBlur={() => setEditingUrl(false)} autoFocus placeholder="Enter URL..."
+              className="w-full bg-bg-elevated rounded-md px-2.5 py-1 text-[11px] font-mono text-text-primary border border-accent/50 focus:outline-none" />
           </form>
         ) : (
           <div onClick={() => { setUrlInput(currentUrl); setEditingUrl(true); }}
-            className="flex-1 bg-bg-elevated rounded-lg px-3 py-1.5 text-[12px] font-mono text-text-muted truncate border border-border-subtle min-w-0 cursor-text hover:border-border-strong transition-colors">
+            className="flex-1 bg-bg-elevated rounded-md px-2.5 py-1 text-[11px] font-mono text-text-muted truncate border border-border-subtle cursor-text hover:border-border-strong transition-colors">
             {currentUrl || "about:blank"}
           </div>
         )}
-
-        {/* Compact controls */}
-        <div className="flex items-center gap-1 flex-shrink-0">
-          <div className={`w-2 h-2 rounded-full mr-0.5 ${isConnected ? "bg-success" : "bg-error"}`} />
-          {agentStatus === "running" && (
-            <button onClick={onPause} className="px-2 py-1 text-[11px] font-medium rounded-md bg-warning/10 text-warning hover:bg-warning/20 transition-colors">Pause</button>
-          )}
-          {agentStatus === "paused" && !isManualMode && (
-            <button onClick={onResume} className="px-2 py-1 text-[11px] font-medium rounded-md bg-success/10 text-success hover:bg-success/20 transition-colors">Resume</button>
-          )}
-          {!isManualMode ? (
-            <button onClick={onToggleManual} className="px-2 py-1 text-[11px] font-medium rounded-md bg-warning/10 text-warning hover:bg-warning/20 transition-colors">Take Control</button>
-          ) : (
-            <button onClick={onHandBack} className="px-2.5 py-1 text-[11px] font-bold rounded-md bg-accent text-white hover:bg-accent-hover transition-colors animate-exec-pulse">Hand Back</button>
-          )}
-          {isActive && (
-            <button onClick={onStop} className="px-2 py-1 text-[11px] font-medium rounded-md bg-error/10 text-error hover:bg-error/20 transition-colors">Stop</button>
-          )}
-          <button onClick={onRestartBrowser} title="Restart browser" className="p-1 rounded-md text-text-muted hover:text-text-secondary hover:bg-bg-elevated transition-colors">
-            <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-            </svg>
-          </button>
-        </div>
       </div>
 
       {/* Manual mode banner */}
