@@ -1,0 +1,307 @@
+# 🧠 Calm Intelligence v2 — Advanced Design System for Agentic Apps
+
+A **world-class design system** for AI agents (Manus-style, browser agents, copilots).  
+Evolved from UI → **Cognitive Interface System**.
+
+---
+
+# 🎯 1. Philosophy
+
+**Core Idea:**  
+Calm, competent AI that is transparent, controllable, and trustworthy.
+
+### Principles
+- Clarity over decoration
+- Intelligence must be visible
+- User = supervisor, not spectator
+- Every action must be explainable
+- Reduce cognitive load, not just visual noise
+
+---
+
+# 🧠 2. Cognitive UX Layers (CORE)
+
+## 🎯 Intent Layer (Always Visible)
+Goal: Book cheapest flight Mumbai → Delhi
+
+## 🧩 Plan Layer (Collapsible)
+Plan:
+1. Open travel website
+2. Search flights
+3. Compare prices
+4. Book cheapest option
+
+## ⚡ Execution Layer (Live)
+→ Opening makemytrip.com  
+→ Filling search form  
+→ Sorting by price  
+
+## 📊 Confidence Layer
+Confidence: High  
+Risk: Payment step requires confirmation  
+
+## 🧠 Memory Layer
+Memory:
+- Preferred airline: Indigo  
+- Budget: ₹5000  
+
+---
+
+# 🎨 3. Color System
+
+## Base
+--bg-primary: #0B0F14  
+--bg-surface: #111827  
+--bg-elevated: #1F2937  
+
+--border-subtle: #1F2937  
+--border-strong: #374151  
+
+## Text
+--text-primary: #E5E7EB  
+--text-secondary: #9CA3AF  
+--text-muted: #6B7280  
+
+## Accent
+--accent-primary: #4F46E5  
+--accent-hover: #6366F1  
+
+## Semantic
+--success: #22C55E  
+--error: #EF4444  
+--warning: #F59E0B  
+--info: #38BDF8  
+
+## Rules
+- No pure black  
+- One accent per screen  
+- Color = state, not decoration  
+
+---
+
+# 🔤 4. Typography
+
+## Font Stack
+--font-sans: "Inter", system-ui  
+--font-mono: "JetBrains Mono", monospace  
+
+## Scale
+--text-xs: 12px  
+--text-sm: 14px  
+--text-base: 16px  
+--text-lg: 18px  
+--text-xl: 20px  
+--text-2xl: 24px  
+
+## Usage
+- UI: 14–16px  
+- Headings: 18–24px  
+- Logs: monospace 13px  
+
+---
+
+# 🧩 5. Layout System
+
+## Primary Layout
+[ Intent (Top Bar) ]
+
+[ Left: Chat / Plan ]  
+[ Right: Browser / Output ]  
+
+[ Bottom: Execution Feed ]  
+
+## Hierarchy (CRITICAL)
+1. Goal (largest, bold)  
+2. Current step (highlighted)  
+3. Past steps (muted)  
+
+## Spacing
+- 8px grid  
+- Padding: 16–24px  
+- Max width: 1200–1400px  
+
+---
+
+# 🧠 6. State-Aware UI
+
+| State       | Behavior |
+|------------|---------|
+| Thinking   | shimmer / pulse |
+| Acting     | highlight current step |
+| Blocked    | show intervention panel |
+| Waiting    | show retry / timer |
+| Completed  | show summary |
+
+---
+
+# 🎛️ 7. Components
+
+## Button
+.button {
+  border-radius: 10px;
+  padding: 8px 14px;
+}
+
+.button-primary {
+  background: var(--accent-primary);
+  color: white;
+}
+
+## Card
+.card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+}
+
+## Input
+.input {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+.input:focus {
+  border-color: var(--accent-primary);
+}
+
+## Agent Log
+.log {
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+
+---
+
+# 🔄 8. Motion System
+
+## Rules
+- 150–250ms  
+- No bounce  
+- Functional only  
+
+## Patterns
+- Fade in logs  
+- Slide steps  
+- Pulse during execution  
+
+---
+
+# 🧠 9. Execution Feed (Enhanced)
+
+⏳ Opening website  
+✅ Form filled  
+❌ Failed: Button not visible  
+💡 Suggestion: Scroll or wait  
+
+---
+
+# ⚙️ 10. Blocker Handling UI
+
+⚠️ CAPTCHA detected  
+→ Waiting for user input  
+→ Resume after completion  
+
+---
+
+# 🧩 11. Intervention System
+
+[ Pause ] [ Resume ] [ Retry ] [ Skip Step ] [ Take Control ]
+
+---
+
+# 🔁 12. Replayability
+
+▶ Replay Run  
+⏮ Step Back  
+🔁 Retry from Step  
+
+---
+
+# 🧠 13. Memory Visibility
+
+Memory:
+- Preferred airline: Indigo  
+- Budget: ₹5000  
+
+---
+
+# 🚧 14. States & Feedback
+
+## Status
+- Running → animated  
+- Success → green  
+- Error → red  
+- Waiting → muted  
+
+---
+
+# 🔐 15. Trust UX
+
+Always show:
+- What agent is doing  
+- Why it failed  
+- What changed  
+
+Never hide:
+- Errors  
+- Actions  
+
+---
+
+# 🧱 16. Do / Don’t
+
+## Do
+- Keep UI calm  
+- Show intelligence clearly  
+- Allow control  
+- Prioritize readability  
+
+## Don’t
+- Neon / hacker themes  
+- Over-animation  
+- Hidden logic  
+- Decorative clutter  
+
+---
+
+# 🧰 17. Tailwind Config
+
+module.exports = {
+  theme: {
+    extend: {
+      colors: {
+        bg: "#0B0F14",
+        surface: "#111827",
+        elevated: "#1F2937",
+        primary: "#4F46E5",
+        success: "#22C55E",
+        error: "#EF4444",
+        warning: "#F59E0B"
+      },
+      fontFamily: {
+        sans: ["Inter", "sans-serif"],
+        mono: ["JetBrains Mono", "monospace"]
+      },
+      borderRadius: {
+        lg: "12px"
+      }
+    }
+  }
+};
+
+---
+
+# 🚀 18. Final Mental Model
+
+Not just UI.
+
+Build:
+→ Cognitive Interface  
+→ Transparent Agent  
+→ Controllable System  
+
+If user can:
+✔ See what AI is doing  
+✔ Understand why  
+✔ Intervene anytime  
+👉 You’ve built a top-tier agent product.

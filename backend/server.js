@@ -1,0 +1,255 @@
+import { WebSocketServer } from "ws";
+import { BrowserManager } from "./browser.js";
+import { Agent } from "./agent.js";
+import { Logger } from "./logger.js";
+import dotenv from "dotenv";
+
+dotenv.config();
+
+const PORT = parseInt(process.env.PORT || "8080", 10);
+const LLM_PROVIDER = (process.env.LLM_PROVIDER || "anthropic").toLowerCase();
+
+const API_KEY =
+  LLM_PROVIDER === "openai"
+    ? process.env.OPENAI_API_KEY
+    : process.env.ANTHROPIC_API_KEY;
+
+if (!API_KEY || API_KEY.startsWith("your-")) {
+  console.error(
+    `ERROR: Set ${LLM_PROVIDER === "openai" ? "OPENAI_API_KEY" : "ANTHROPIC_API_KEY"} in backend/.env`
+  );
+  process.exit(1);
+}
+
+const agentOpts = { provider: LLM_PROVIDER, apiKey: API_KEY };
+
+const wss = new WebSocketServer({ port: PORT });
+const browser = new BrowserManager();
+let agent = new Agent(agentOpts);
+let currentTaskRunning = false;
+const logger = new Logger();
+
+async function init() {
+  await browser.launch();
+  console.log(`[Server] Browser launched`);
+  console.log(`[Server] LLM provider: ${LLM_PROVIDER}`);
+  console.log(`[Server] WebSocket server running on ws://localhost:${PORT}`);
+}
+
+// Catch unhandled rejections so the server doesn't crash
+process.on("unhandledRejection", (err) => {
+  console.error("[Server] Unhandled rejection:", err);
+  currentTaskRunning = false;
+});
+
+wss.on("connection", (ws) => {
+  console.log("[Server] Client connected");
+
+  const send = (type, data = {}) => {
+    if (ws.readyState === ws.OPEN) {
+      ws.send(JSON.stringify({ type, ...data }));
+    }
+  };
+
+  browser.startStreaming((frame) => {
+    send("screenshot", frame);
+  }, 500);
+
+  send("status", { status: currentTaskRunning ? "running" : "idle" });
+
+  ws.on("message", async (raw) => {
+    let msg;
+    try {
+      msg = JSON.parse(raw.toString());
+    } catch {
+      console.warn("[Server] Malformed WS message, ignoring");
+      return;
+    }
+
+    switch (msg.type) {
+      case "ping": {
+        send("pong", {});
+        break;
+      }
+
+      case "task": {
+        if (currentTaskRunning) {
+          send("error", { message: "A task is already running. Stop it first." });
+          return;
+        }
+
+        const instruction = msg.instruction;
+        if (!instruction || typeof instruction !== "string") {
+          send("error", { message: "No instruction provided." });
+          return;
+        }
+
+        // Input validation — cap instruction length
+        if (instruction.length > 2000) {
+          send("error", { message: "Instruction too long (max 2000 characters)." });
+          return;
+        }
+
+        currentTaskRunning = true;
+        logger.startSession(instruction);
+
+        try {
+          await agent.run(instruction, browser, {
+            onAction: (action, status, detail) => {
+              send("action", { action, status, detail });
+              if (status === "running") logger.logAction(action, detail);
+              else logger.logActionResult(action, status, detail);
+            },
+            onThinking: (content) => {
+              send("thinking", { content });
+            },
+            onMessage: (content) => {
+              send("agent_message", { content });
+            },
+            onStatus: (status) => {
+              send("status", { status });
+              logger.logStatus(status);
+              if (status === "completed") logger.endSession("completed", "Task finished successfully");
+              else if (status === "error") logger.endSession("error", "Task failed");
+            },
+            onError: (message) => {
+              send("error", { message });
+            },
+            onCaptcha: async () => {
+              agent.pause();
+              logger.logTakeover("Blocker detected — manual control");
+              send("action", { action: "blocker", status: "running", detail: "Blocker detected — click 'Take Control' to resolve it in the browser view" });
+              send("takeover_ready", {});
+            },
+            onLoginDetected: (fields) => {
+              logger.logLoginDetected(fields, browser.getUrl());
+              send("login_detected", { fields });
+            },
+            logger,
+          });
+        } catch (err) {
+          console.error("[Server] Agent error:", err);
+          send("error", { message: err.message });
+          send("status", { status: "error" });
+          logger.endSession("error", err.message);
+        } finally {
+          currentTaskRunning = false;
+        }
+
+        break;
+      }
+
+      case "credentials": {
+        try {
+          await browser.fillCredentials(msg);
+          logger.logCredentialFill(true);
+          send("agent_message", { content: "Credentials filled. Submitting..." });
+          await new Promise((r) => setTimeout(r, 2000));
+          agent.resume();
+        } catch (err) {
+          logger.logCredentialFill(false, err.message);
+          send("error", { message: `Failed to fill credentials: ${err.message}` });
+          agent.resume();
+        }
+        break;
+      }
+
+      case "browser_action": {
+        try {
+          logger.logBrowserAction(msg.action, { x: msg.x, y: msg.y, text: msg.text, key: msg.key, deltaY: msg.deltaY });
+          if (msg.action === "navigate") {
+            let url = msg.url || "";
+            if (!url.startsWith("http://") && !url.startsWith("https://")) url = "https://" + url;
+            await browser.page?.goto(url, { waitUntil: "domcontentloaded", timeout: 15000 });
+          } else if (msg.action === "click") {
+            await browser.page?.mouse.click(msg.x, msg.y);
+          } else if (msg.action === "scroll") {
+            await browser.page?.mouse.wheel(0, msg.deltaY || 300);
+          } else if (msg.action === "type") {
+            await browser.page?.keyboard.type(msg.text);
+          } else if (msg.action === "press") {
+            await browser.page?.keyboard.press(msg.key);
+          }
+        } catch (err) {
+          send("error", { message: `Browser action failed: ${err.message}` });
+        }
+        break;
+      }
+
+      case "control": {
+        switch (msg.action) {
+          case "pause":
+            agent.pause();
+            send("status", { status: "paused" });
+            break;
+          case "resume":
+            agent.resume();
+            send("status", { status: "running" });
+            break;
+          case "stop":
+            agent.stop();
+            currentTaskRunning = false;
+            logger.endSession("stopped", "Stopped by user");
+            if (browser.isHeaded) {
+              browser.switchToHeadless().then(() => {
+                browser.startStreaming((frame) => send("screenshot", frame), 500);
+              }).catch((err) => {
+                console.error("[Server] Headless switch failed:", err);
+              });
+            }
+            send("status", { status: "idle" });
+            agent = new Agent(agentOpts);
+            break;
+          case "takeover":
+            agent.pause();
+            logger.logTakeover("User clicked Take Control");
+            send("takeover_ready", {});
+            break;
+          case "handback":
+            agent.resume();
+            logger.logHandback();
+            send("status", { status: currentTaskRunning ? "running" : "idle" });
+            send("agent_message", { content: "Control returned to agent. Resuming..." });
+            break;
+          case "restart_browser":
+            send("agent_message", { content: "Restarting browser..." });
+            try {
+              agent.stop();
+              currentTaskRunning = false;
+              agent = new Agent(agentOpts);
+              await browser.close();
+              await browser.launch();
+              browser.startStreaming((frame) => send("screenshot", frame), 500);
+              send("status", { status: "idle" });
+              send("agent_message", { content: "Browser restarted successfully." });
+            } catch (err) {
+              send("error", { message: `Browser restart failed: ${err.message}` });
+            }
+            break;
+        }
+        break;
+      }
+    }
+  });
+
+  ws.on("close", () => {
+    console.log("[Server] Client disconnected");
+    browser.stopStreaming();
+  });
+});
+
+// Graceful shutdown
+process.on("SIGINT", async () => {
+  console.log("\n[Server] Shutting down...");
+  agent.stop();
+  currentTaskRunning = false;
+  browser.stopStreaming();
+  await browser.close();
+  wss.close();
+  process.exit(0);
+});
+
+init().catch((err) => {
+  console.error("[Server] Init failed:", err);
+  process.exit(1);
+});

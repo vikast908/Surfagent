@@ -1,0 +1,206 @@
+# 📘 Product Requirements Document (PRD)
+## Product: AI Browser Agent
+
+---
+
+## 1. 🎯 Objective
+
+Build an AI system that:
+- Understands user instructions in natural language
+- Executes tasks in a real browser
+- Provides real-time visibility
+- Allows user intervention at any point
+
+---
+
+## 2. 👤 Target Users
+
+### Primary
+- Product Managers
+- Operations teams
+- Growth hackers
+
+### Secondary
+- Developers
+- AI enthusiasts
+
+---
+
+## 3. 🧩 User Stories
+
+### Core
+
+1. As a user, I want to input a task in plain English so that I don’t need to manually browse.
+
+2. As a user, I want to see what the agent is doing in real-time so that I can trust it.
+
+3. As a user, I want to pause or stop execution so that I stay in control.
+
+4. As a user, I want to take manual control so that I can fix issues.
+
+---
+
+## 4. 🖥️ Features
+
+---
+
+### 4.1 Chat Interface
+
+**Description**
+- Input for natural language commands
+
+**Acceptance Criteria**
+- User can type instruction
+- Message appears in chat history
+- System processes input
+
+---
+
+### 4.2 Browser View
+
+**Description**
+- Live visual stream of browser
+
+**Acceptance Criteria**
+- Updates every <1 second
+- Reflects real browser state
+- Shows navigation and actions
+
+---
+
+### 4.3 Action Execution
+
+**Description**
+- Agent performs browser actions
+
+**Supported Actions**
+- Navigate to URL
+- Click element
+- Type text
+- Scroll
+
+**Acceptance Criteria**
+- Actions execute successfully
+- Errors are captured
+
+---
+
+### 4.4 Agent Loop
+
+**Description**
+- Continuous plan → act → observe loop
+
+**Acceptance Criteria**
+- System generates next step automatically
+- Loop continues until task completion
+
+---
+
+### 4.5 Controls
+
+**Description**
+- User control over execution
+
+**Features**
+- Pause
+- Resume
+- Step execution (optional)
+- Take control
+
+**Acceptance Criteria**
+- Execution halts on pause
+- Resumes correctly
+- Manual override works
+
+---
+
+### 4.6 Logs / Actions Panel
+
+**Description**
+- Displays actions performed
+
+**Acceptance Criteria**
+- Shows step-by-step actions
+- Displays status (pending/done/failed)
+
+---
+
+## 5. ⚙️ Functional Requirements
+
+- System must convert text → structured actions
+- Must execute actions sequentially
+- Must stream browser state
+- Must support interruption
+
+---
+
+## 6. 🚫 Non-Functional Requirements
+
+### Performance
+- UI latency < 1s
+- Action execution < 2s
+
+### Reliability
+- Retry failed actions
+- Handle timeouts gracefully
+
+### Security
+- Do not log sensitive inputs
+- Sandbox browser
+
+---
+
+## 7. 📊 Success Metrics
+
+- Task success rate
+- Average completion time
+- User intervention rate
+- Error rate per session
+
+---
+
+## 8. ⚠️ Constraints
+
+- Websites with CAPTCHA may fail
+- Dynamic DOM may break selectors
+- LLM may generate incorrect steps
+
+---
+
+## 9. 📦 MVP Scope
+
+### Included
+- Chat input
+- Browser automation (basic)
+- Live streaming
+- Pause/resume
+
+### Excluded
+- Memory
+- Multi-agent workflows
+- Advanced planning
+
+---
+
+## 10. 🔮 Future Scope
+
+- Memory (context retention)
+- Multi-tab workflows
+- Autonomous long tasks
+- Plugin ecosystem
+
+---
+
+## 11. 🧭 Summary
+
+This product enables users to:
+- Delegate browser tasks to AI
+- Monitor execution live
+- Intervene when needed
+
+It combines:
+- LLM reasoning
+- Browser automation
+- Real-time UI
+
+To create a controllable AI agent experience.
