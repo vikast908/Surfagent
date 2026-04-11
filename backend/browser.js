@@ -1005,11 +1005,27 @@ export class BrowserManager {
     }
   }
 
+  // ─── Compressed page content (TurboQuant-inspired) ──────────────────
+  //
+  // Compression philosophy from Google's TurboQuant:
+  //   Keep the "direction" (what it is, what it does) — drop the "magnitude" (verbose attributes)
+  //
+  // Old format: <button role="button" type="submit" name="login" aria-label="Sign In" [required]>Sign In</button>
+  //   = ~95 chars per element
+  //
+  // New format: btn "Sign In" [submit,req]
+  //   = ~25 chars per element = ~70% compression
+  //
+  // Additional savings:
+  //   - Dedup: skip elements with identical compressed representation
+  //   - Priority: on-screen elements first, offscreen last
+  //   - Differential: if _lastPageElements exists, mark unchanged elements as "="
+
   async getPageContent() {
     if (!this.page) return "";
     try {
       const content = await this.page.evaluate(() => {
-        function isVisible(el) {
+        function isVis(el) {
           if (!el) return false;
           const s = window.getComputedStyle(el);
           if (s.display === "none" || s.visibility === "hidden" || s.opacity === "0") return false;
@@ -1018,138 +1034,147 @@ export class BrowserManager {
           return r.width > 0 && r.height > 0;
         }
 
-        function getRegion(el) {
-          const r = el.getBoundingClientRect();
-          const vw = window.innerWidth, vh = window.innerHeight;
-          if (r.bottom < 0 || r.top > vh) return "offscreen";
-          if (r.top < 80) return "header";
-          if (r.top > vh - 80) return "footer";
-          if (r.left < vw * 0.2) return "sidebar";
-          return "main";
-        }
+        // Compressed tag shorthand
+        const TAG_MAP = { button: "btn", a: "link", input: "in", textarea: "txt", select: "sel" };
 
-        const elements = [];
+        const onscreen = [];
+        const offscreen = [];
+        const seen = new Set(); // Dedup
 
-        // Interactive elements + selects + labels
         document.querySelectorAll(
-          "a, button, input, textarea, select, [role='button'], [role='link'], [role='tab'], [role='menuitem'], [role='option'], [role='combobox'], [role='listbox'], [contenteditable='true']"
+          "a,button,input,textarea,select,[role='button'],[role='link'],[role='tab'],[role='menuitem'],[role='combobox'],[contenteditable='true']"
         ).forEach((el) => {
           const tag = el.tagName.toLowerCase();
           const type = el.getAttribute("type") || "";
-          if (type === "hidden") return;
-          if (!isVisible(el)) return;
+          if (type === "hidden" || !isVis(el)) return;
 
-          const text = el.textContent?.trim().slice(0, 80) || "";
-          const href = el.getAttribute("href") || "";
-          const placeholder = el.getAttribute("placeholder") || "";
+          const text = (el.getAttribute("aria-label") || el.textContent?.trim() || "").slice(0, 60);
+          const ph = el.getAttribute("placeholder") || "";
           const name = el.getAttribute("name") || "";
-          const ariaLabel = el.getAttribute("aria-label") || "";
           const role = el.getAttribute("role") || "";
-          const disabled = el.hasAttribute("disabled") || el.getAttribute("aria-disabled") === "true";
-          const required = el.hasAttribute("required") || el.getAttribute("aria-required") === "true";
-          const value = (tag === "input" || tag === "textarea" || tag === "select") ? (el.value || "").slice(0, 50) : "";
-          const region = getRegion(el);
-          const checked = el.checked;
+          const href = el.getAttribute("href") || "";
+          const val = (tag === "input" || tag === "textarea" || tag === "select") ? (el.value || "").slice(0, 40) : "";
+          const rect = el.getBoundingClientRect();
+          const isOff = rect.bottom < 0 || rect.top > window.innerHeight;
 
-          let desc = `<${tag}`;
-          if (role) desc += ` role="${role}"`;
-          if (type) desc += ` type="${type}"`;
-          if (name) desc += ` name="${name}"`;
-          if (placeholder) desc += ` placeholder="${placeholder}"`;
-          if (ariaLabel) desc += ` aria-label="${ariaLabel}"`;
-          if (href) desc += ` href="${href.slice(0, 80)}"`;
-          if (disabled) desc += ` [disabled]`;
-          if (required) desc += ` [required]`;
-          if (value) desc += ` value="${value}"`;
-          if (checked !== undefined && checked) desc += ` [checked]`;
-          if (region !== "main") desc += ` [${region}]`;
-          desc += `>${text}</${tag}>`;
-          elements.push(desc);
+          // Build compact label: best identifier for this element
+          const label = text || ph || name || type || tag;
+          if (!label || label.length < 1) return;
+
+          // Build compressed descriptor
+          const short = TAG_MAP[tag] || role || tag;
+          const flags = [];
+          if (type && type !== "text") flags.push(type);
+          if (el.hasAttribute("disabled") || el.getAttribute("aria-disabled") === "true") flags.push("off");
+          if (el.hasAttribute("required") || el.getAttribute("aria-required") === "true") flags.push("req");
+          if (el.checked) flags.push("chk");
+          if (val) flags.push(`v="${val}"`);
+          if (href && tag === "a") flags.push(href.slice(0, 50));
+
+          let desc = `${short} "${label}"`;
+          if (flags.length > 0) desc += ` [${flags.join(",")}]`;
+
+          // Dedup
+          if (seen.has(desc)) return;
+          seen.add(desc);
+
+          if (isOff) offscreen.push(desc);
+          else onscreen.push(desc);
         });
 
-        // Select options — show what's available in dropdowns
-        const selects = document.querySelectorAll("select");
-        const selectInfo = [];
-        selects.forEach((sel) => {
-          if (!isVisible(sel)) return;
-          const name = sel.name || sel.id || "";
-          const options = Array.from(sel.options).map((o) => o.text.trim()).slice(0, 10);
-          selectInfo.push({ name, selected: sel.value, options });
+        // Select options — compressed
+        const sels = [];
+        document.querySelectorAll("select").forEach((sel) => {
+          if (!isVis(sel)) return;
+          const n = sel.name || sel.id || "";
+          const opts = Array.from(sel.options).map((o) => o.text.trim()).slice(0, 8);
+          if (opts.length > 0) sels.push(`${n}=[${opts.join("|")}] cur="${sel.value}"`);
         });
 
+        // Page metadata — compressed
         const title = document.title;
-        const headings = Array.from(document.querySelectorAll("h1, h2, h3"))
-          .map((h) => h.textContent?.trim()).filter(Boolean).slice(0, 10);
+        const url = window.location.href;
+        const bodyText = document.body?.innerText?.toLowerCase() || "";
+        const h = Array.from(document.querySelectorAll("h1,h2,h3")).map((e) => e.textContent?.trim()).filter(Boolean).slice(0, 6);
+        const mainEl = document.querySelector("main,[role='main'],#content,.content,article");
+        const vis = (mainEl || document.body)?.innerText?.slice(0, 250) || "";
 
-        const bodyText = document.body?.innerText || "";
-        const stepMatch = bodyText.match(/step\s+(\d+)\s+of\s+(\d+)/i);
+        // Page type detection — single char codes
+        let pt = "?";
+        const ul = url.toLowerCase();
+        if (ul.includes("/search") || ul.includes("?q=")) pt = "S"; // Search
+        else if (ul.includes("/login") || ul.includes("/signin")) pt = "L"; // Login
+        else if (ul.includes("/cart") || ul.includes("/checkout")) pt = "C"; // Checkout
+        else if (ul.includes("/job") || ul.includes("/career")) pt = "J"; // Job
+        else if (ul.includes("/apply")) pt = "A"; // Application
+        else if (document.querySelector("form")) pt = "F"; // Form
 
-        // Visible text summary (first 500 chars of main content)
-        const mainContent = document.querySelector("main, [role='main'], #content, .content, article");
-        const visibleText = (mainContent || document.body)?.innerText?.slice(0, 500) || "";
+        // Flags — compact binary-style
+        const fl = [];
+        if (document.querySelector('[class*="loading"],[aria-busy="true"],.skeleton')) fl.push("loading");
+        if (document.querySelector('[class*="overlay"][style*="display: block"],[class*="modal"][style*="display: block"]')) fl.push("overlay");
 
-        // Detect page type
-        const url = window.location.href.toLowerCase();
-        let pageType = "unknown";
-        if (url.includes("/search") || url.includes("?q=") || url.includes("?query=")) pageType = "search-results";
-        else if (url.includes("/login") || url.includes("/signin")) pageType = "login";
-        else if (url.includes("/cart") || url.includes("/checkout")) pageType = "checkout";
-        else if (url.includes("/job") || url.includes("/career")) pageType = "job-listing";
-        else if (url.includes("/apply")) pageType = "application";
-        else if (document.querySelector("form")) pageType = "form";
-
-        // Detect loading states
-        const isLoading = !!document.querySelector('[class*="loading"], [class*="spinner"], [aria-busy="true"], .skeleton');
-
-        // Detect validation errors
-        const validationErrors = [];
-        document.querySelectorAll('[class*="error"], [role="alert"], [aria-invalid="true"]').forEach((el) => {
+        // Validation errors
+        const errs = [];
+        document.querySelectorAll('[class*="error"],[role="alert"],[aria-invalid="true"]').forEach((el) => {
           const t = el.textContent?.trim();
-          const r = el.getBoundingClientRect();
-          if (t && r.height > 0 && t.length < 150) validationErrors.push(t);
+          if (t && el.getBoundingClientRect().height > 0 && t.length < 100) errs.push(t);
         });
 
-        // Detect auth flow type
-        let authType = null;
-        if (bodyText.toLowerCase().includes("continue with google") || bodyText.toLowerCase().includes("sign in with google")) authType = "oauth-google";
-        else if (bodyText.toLowerCase().includes("continue with apple")) authType = "oauth-apple";
-        else if (bodyText.toLowerCase().includes("otp") || bodyText.toLowerCase().includes("verification code")) authType = "otp";
-        else if (bodyText.toLowerCase().includes("magic link")) authType = "magic-link";
+        // Auth type
+        let auth = null;
+        if (bodyText.includes("continue with google") || bodyText.includes("sign in with google")) auth = "oauth";
+        else if (bodyText.includes("otp") || bodyText.includes("verification code")) auth = "otp";
+        else if (bodyText.includes("magic link")) auth = "magic";
 
-        // Detect payment iframes
-        const hasPaymentIframe = Array.from(document.querySelectorAll("iframe")).some((f) => {
-          const src = (f.src || "").toLowerCase();
-          return src.includes("stripe") || src.includes("razorpay") || src.includes("paypal") || src.includes("braintree");
-        });
+        // Payment iframe
+        const pay = Array.from(document.querySelectorAll("iframe")).some((f) =>
+          /stripe|razorpay|paypal|braintree/i.test(f.src || ""));
+
+        const step = bodyText.match(/step\s+(\d+)\s+of\s+(\d+)/i);
 
         return JSON.stringify({
-          title, url: window.location.href, pageType, headings,
-          elements: elements.slice(0, 120),
-          selectOptions: selectInfo,
-          visibleText: visibleText.slice(0, 300),
-          meta: {
-            stepInfo: stepMatch ? `Step ${stepMatch[1]} of ${stepMatch[2]}` : null,
-            isLoading,
-            scrollPosition: Math.round(window.scrollY),
-            pageHeight: document.body.scrollHeight,
-            viewportHeight: window.innerHeight,
-            hasOverlay: !!document.querySelector('[class*="overlay"][style*="display: block"], [class*="modal"][style*="display: block"]'),
-            validationErrors: validationErrors.slice(0, 5),
-            authType,
-            hasPaymentIframe,
-          },
+          t: title, u: url, pt, h,
+          el: onscreen.slice(0, 80),
+          off: offscreen.slice(0, 20),
+          sel: sels,
+          vis: vis.slice(0, 200),
+          fl,
+          err: errs.slice(0, 3),
+          auth, pay,
+          step: step ? [+step[1], +step[2]] : null,
+          scroll: Math.round(window.scrollY),
+          ph: document.body.scrollHeight,
+          vh: window.innerHeight,
         });
       });
 
-      // Enrich with data from Playwright APIs (outside evaluate)
+      // Enrich with Playwright APIs (outside evaluate)
       const parsed = JSON.parse(content);
-      parsed.meta.tabCount = this.context?.pages()?.length || 1;
+      parsed.tabs = this.context?.pages()?.length || 1;
 
-      // Add accessibility tree — much more reliable for element selection
+      // Add accessibility tree — even more compressed than DOM elements
       const a11y = await this.getAccessibilitySnapshot();
       if (a11y && a11y.length > 0) {
-        parsed.accessibilityTree = a11y;
+        parsed.a11y = a11y.slice(0, 80);
       }
+
+      // Track for differential — store current element set for next comparison
+      const currentSet = new Set(parsed.el || []);
+      if (this._lastPageElements && this._lastPageElements.size > 0) {
+        const unchanged = [];
+        const added = [];
+        for (const e of currentSet) {
+          if (this._lastPageElements.has(e)) unchanged.push(e);
+          else added.push(e);
+        }
+        // If most elements unchanged, only send the diff
+        if (unchanged.length > added.length * 2 && unchanged.length > 10) {
+          parsed.el = added;
+          parsed.unchanged = unchanged.length;
+        }
+      }
+      this._lastPageElements = currentSet;
 
       return JSON.stringify(parsed);
     } catch {

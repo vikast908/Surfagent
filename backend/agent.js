@@ -34,14 +34,29 @@ TERMINAL:
 Every page has: URL + DOM tree + visible UI + interactive elements.
 After every action, the state changes. Always observe what changed before planning next.
 
-### Accessibility Tree (PREFERRED for element selection)
-The page state includes an accessibilityTree — a list of elements by semantic role and name.
+### Page State Format (compressed)
+The page state uses compressed encoding to minimize tokens:
+- t=title, u=url, pt=page type (S=search, L=login, C=checkout, J=job, A=application, F=form)
+- el=visible elements, off=offscreen elements, a11y=accessibility tree
+- sel=select dropdowns, vis=visible text, fl=flags, err=validation errors
+- scroll=scroll position, ph=page height, vh=viewport height, tabs=tab count
+- unchanged=N means N elements same as last step (only new elements in el)
+
+### Element Encoding
+Elements use compressed format: type "label" [flags]
+- btn "Sign In" [submit] = button with text "Sign In", type submit
+- link "Jobs" [/jobs/] = link with text "Jobs", href /jobs/
+- in "Search" [search,req] = input with placeholder "Search", type search, required
+- sel "Country" [v="US"] = select with value "US"
+- Flags: off=disabled, req=required, chk=checked, v="..."=current value
+
+### Accessibility Tree (a11y — PREFERRED for element selection)
 Format: [role] "name" value="..." [disabled] [checked] [expanded]
-USE THIS for clicking/typing when available — it's more reliable than CSS selectors.
+USE THIS for clicking/typing when available — more reliable than CSS selectors.
 Examples:
-- To click a link: { "type": "click", "params": { "text": "Jobs" } } — matches [link] "Jobs"
-- To click a button: { "type": "click", "params": { "text": "Apply Now" } } — matches [button] "Apply Now"
-- To type in a textbox: { "type": "type", "params": { "label": "Search", "text": "query" } } — matches [textbox] "Search"
+- [link] "Jobs" → click with { "text": "Jobs" }
+- [button] "Apply Now" → click with { "text": "Apply Now" }
+- [textbox] "Search" → type with { "label": "Search", "text": "query" }
 
 ### Element Hierarchy & Regions
 - [header] = navigation, branding, search bars

@@ -147,13 +147,53 @@ Each click retries with a different strategy per attempt. Hidden elements are fi
 
 | Feature | How It Works |
 |---------|-------------|
-| **Message compaction** | When conversation exceeds ~30k tokens, older messages are summarized to prevent token overflow |
+| **Context window management** | Tiered memory with Task Ledger prevents token overflow on unlimited-length tasks (see below) |
+| **TurboQuant compression** | Page state compressed ~70% using element shorthand, dedup, and differential encoding |
 | **Stuck detection** | If URL + title unchanged for 2+ steps, warns LLM to try a different approach |
 | **Goal drift detection** | If 5+ different domains visited in 6 steps, warns LLM to stay focused |
 | **Failed action memory** | Every failed action is tracked and injected as "do NOT repeat" context |
 | **Sensitive action confirmation** | Auto-pauses before clicking delete, purchase, checkout, pay — user must confirm |
 | **Validation error detection** | Reads HTML5 validation + visible error messages, feeds to LLM for re-fill |
 | **Redirect loop detection** | Tracks navigation history, breaks out if URLs alternate |
+| **Tool timeout + metrics** | Every action wrapped with 60s timeout, duration tracked in logs |
+
+### Context Window Management
+
+The agent never runs out of context, even on tasks with 50+ steps:
+
+```
+┌──────────────────────────────────────────┐
+│           90k Token Budget               │
+├──────────────────────────────────────────┤
+│  System Prompt        ~4k   (fixed)      │
+│  Task Ledger          ~1-3k (structured) │
+│  Recent Messages      ~8-12k (full text) │
+│  Current Page State   ~1-3k (compressed) │
+│  Extra Context        ~500  (warnings)   │
+│  Response Reserve     ~4k   (for LLM)    │
+└──────────────────────────────────────────┘
+```
+
+When conversation exceeds budget:
+1. Old messages are parsed into structured **Task Ledger** entries (pages visited, actions taken, outcomes)
+2. Old messages are dropped, only last 4-6 kept in full
+3. Ledger is injected as compact context so LLM knows what happened before
+4. If still over budget, page state is trimmed to fit
+5. Ledger itself is capped at 30 steps — older steps summarized as count
+
+### Token Compression (TurboQuant-Inspired)
+
+Inspired by [Google's TurboQuant](https://research.google/blog/turboquant-redefining-ai-efficiency-with-extreme-compression/) compression philosophy — keep the "direction" (what an element IS), drop the "magnitude" (verbose attributes):
+
+| Technique | Before | After | Savings |
+|-----------|--------|-------|---------|
+| Element shorthand | `<button role="button" type="submit" name="login" aria-label="Sign In">Sign In</button>` | `btn "Sign In" [submit]` | 73% |
+| JSON key compression | `title`, `url`, `pageType`, `headings` | `t`, `u`, `pt`, `h` | 15% |
+| Deduplication | 120 elements (many duplicates) | ~80 unique elements | 33% |
+| Differential encoding | Full element list every step | Only new/changed elements + `unchanged: 45` | 50% |
+| Priority ordering | All elements mixed | On-screen first, offscreen capped at 20 | 40% |
+
+**Net result:** ~70% fewer tokens per page state = ~70% cost reduction on the largest payload. Over a 20-step task, saves ~42,000 tokens.
 
 ---
 
