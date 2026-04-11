@@ -231,6 +231,15 @@ export class Agent {
     this._goalDriftWarned = false;
     this._lastPageState = null;
     this._stuckCount = 0;
+    // Context window management
+    this._taskLedger = null;   // Running structured summary of everything done
+    this._contextBudget = {
+      systemPrompt: 0,         // Measured once on first call
+      maxTotal: 90000,         // Conservative limit (GPT-4o: 128k, Claude: 200k)
+      reserveForResponse: 4000,
+      reserveForPageState: 8000,
+      reserveForRecent: 12000,
+    };
   }
 
   reset() {
@@ -244,6 +253,7 @@ export class Agent {
     this._goalDriftWarned = false;
     this._lastPageState = null;
     this._stuckCount = 0;
+    this._taskLedger = null;
   }
 
   pause() { this.paused = true; }
@@ -256,53 +266,201 @@ export class Agent {
     }
   }
 
-  // Message compaction — summarize old messages when approaching token limits
-  _compactHistory() {
-    // Estimate tokens: ~4 chars per token
-    const totalChars = this.conversationHistory.reduce((sum, m) => sum + (m.content?.length || 0), 0);
-    const estimatedTokens = totalChars / 4;
+  // ─── Context Window Management ─────────────────────────────────────
+  //
+  // Architecture: Tiered memory with a running Task Ledger
+  //
+  // Context budget allocation:
+  //   System prompt ........... ~4k tokens (fixed)
+  //   Task Ledger ............. ~1-3k tokens (grows, compressed periodically)
+  //   Recent conversation ..... last 4-6 messages in full (~8-12k tokens)
+  //   Current page state ...... ~3-8k tokens (trimmed to fit)
+  //   Extra context ........... ~500 tokens (warnings, failed actions)
+  //   Response reserve ........ ~4k tokens
+  //
+  // When conversation grows beyond budget:
+  //   1. Extract structured data from old messages into the Task Ledger
+  //   2. Drop the old messages
+  //   3. Keep last N messages in full
+  //   4. If ledger itself is too large, compress it further
+  //
+  // The Task Ledger is a structured record — not a blob of text.
+  // It tracks: pages visited, actions performed, outcomes, current progress.
 
-    // If over 30k tokens, compact older messages
-    if (estimatedTokens > 30000 && this.conversationHistory.length > 6) {
-      const keepRecent = 4; // Keep last 4 messages intact
-      const toCompact = this.conversationHistory.slice(0, -keepRecent);
-      const kept = this.conversationHistory.slice(-keepRecent);
+  _estimateTokens(text) {
+    return Math.ceil((text || "").length / 3.5); // ~3.5 chars per token is more accurate than 4
+  }
 
-      // Summarize compacted messages
-      const summary = toCompact
-        .filter((m) => m.role === "assistant")
-        .map((m) => {
-          // Extract just the action types from JSON responses
-          try {
-            const actions = JSON.parse(m.content.match(/\[[\s\S]*\]/)?.[0] || "[]");
-            return actions.map((a) => `${a.type}: ${a.params?.text || a.params?.url || a.params?.selector || ""}`).join(", ");
-          } catch { return m.content.slice(0, 100); }
-        })
-        .join("; ");
+  _totalConversationTokens() {
+    return this.conversationHistory.reduce((sum, m) => sum + this._estimateTokens(m.content), 0);
+  }
 
-      this.conversationHistory = [
-        { role: "user", content: `[Previous actions summary: ${summary}]\n\nContinuing the task.` },
-        { role: "assistant", content: '[{"type":"wait","params":{"ms":500}}]' },
-        ...kept,
+  // Extract structured data from a set of messages into a ledger update
+  _extractLedgerEntries(messages) {
+    const entries = [];
+    for (const msg of messages) {
+      if (msg.role === "assistant") {
+        try {
+          const actions = JSON.parse(msg.content.match(/\[[\s\S]*\]/)?.[0] || "[]");
+          for (const a of actions) {
+            const p = a.params || {};
+            if (a.type === "goto") entries.push({ action: "navigated", detail: p.url });
+            else if (a.type === "click") entries.push({ action: "clicked", detail: p.text || p.selector });
+            else if (a.type === "type") entries.push({ action: "typed", detail: `"${p.text}" into ${p.placeholder || p.selector || p.label || "field"}` });
+            else if (a.type === "done") entries.push({ action: "completed", detail: p.summary });
+            else if (a.type === "needs_user") entries.push({ action: "user_required", detail: p.reason });
+            else if (a.type === "captcha_detected") entries.push({ action: "captcha", detail: p.reason });
+            // Skip wait, scroll, press — low-information actions
+          }
+        } catch { /* not a JSON response, skip */ }
+      } else if (msg.role === "user") {
+        // Extract URL from page state
+        try {
+          const urlMatch = msg.content.match(/"url":\s*"([^"]+)"/);
+          if (urlMatch) entries.push({ action: "page_observed", detail: urlMatch[1] });
+        } catch { /* skip */ }
+      }
+    }
+    return entries;
+  }
+
+  // Build or update the running Task Ledger
+  _updateTaskLedger(newEntries) {
+    if (!this._taskLedger) {
+      this._taskLedger = {
+        completedSteps: [],
+        pagesVisited: [],
+        currentState: "",
+        keyFacts: [],
+      };
+    }
+
+    for (const entry of newEntries) {
+      if (entry.action === "navigated" && entry.detail) {
+        if (!this._taskLedger.pagesVisited.includes(entry.detail)) {
+          this._taskLedger.pagesVisited.push(entry.detail);
+        }
+        this._taskLedger.currentState = `On page: ${entry.detail}`;
+      }
+      if (entry.action === "completed") {
+        this._taskLedger.keyFacts.push(`Completed: ${entry.detail}`);
+      }
+      if (entry.action === "user_required" || entry.action === "captcha") {
+        this._taskLedger.keyFacts.push(`Blocker handled: ${entry.detail}`);
+      }
+      // Add to step log (capped)
+      this._taskLedger.completedSteps.push(`${entry.action}: ${entry.detail || ""}`);
+    }
+
+    // Cap the ledger size — keep last 30 steps, summarize older ones
+    if (this._taskLedger.completedSteps.length > 30) {
+      const oldCount = this._taskLedger.completedSteps.length - 15;
+      this._taskLedger.completedSteps = [
+        `[...${oldCount} earlier steps omitted]`,
+        ...this._taskLedger.completedSteps.slice(-15),
       ];
-      console.log(`[Agent] Compacted history: ${toCompact.length} messages → summary (est. ${Math.round(estimatedTokens)}→${Math.round(this.conversationHistory.reduce((s, m) => s + (m.content?.length || 0), 0) / 4)} tokens)`);
+    }
+
+    // Cap pages visited
+    if (this._taskLedger.pagesVisited.length > 10) {
+      this._taskLedger.pagesVisited = this._taskLedger.pagesVisited.slice(-10);
+    }
+
+    // Cap key facts
+    if (this._taskLedger.keyFacts.length > 8) {
+      this._taskLedger.keyFacts = this._taskLedger.keyFacts.slice(-8);
     }
   }
 
+  // Format the ledger as a compact string for injection into the conversation
+  _formatLedger() {
+    if (!this._taskLedger) return "";
+    const parts = [];
+    parts.push("=== TASK PROGRESS LEDGER ===");
+    if (this._taskLedger.currentState) parts.push(`Current: ${this._taskLedger.currentState}`);
+    if (this._taskLedger.pagesVisited.length > 0) parts.push(`Pages visited: ${this._taskLedger.pagesVisited.join(", ")}`);
+    if (this._taskLedger.keyFacts.length > 0) parts.push(`Key facts: ${this._taskLedger.keyFacts.join("; ")}`);
+    if (this._taskLedger.completedSteps.length > 0) parts.push(`Steps done:\n${this._taskLedger.completedSteps.map((s) => `  - ${s}`).join("\n")}`);
+    parts.push("=== END LEDGER ===");
+    return parts.join("\n");
+  }
+
+  // Main context management — called before every LLM call
+  _manageContext(pageContent, extraContext) {
+    const budget = this._contextBudget;
+    const systemTokens = this._estimateTokens(SYSTEM_PROMPT);
+    const pageTokens = this._estimateTokens(pageContent);
+    const extraTokens = this._estimateTokens(extraContext);
+    const conversationTokens = this._totalConversationTokens();
+    const totalEstimate = systemTokens + pageTokens + extraTokens + conversationTokens + budget.reserveForResponse;
+
+    // If within budget, no action needed
+    if (totalEstimate < budget.maxTotal && this.conversationHistory.length <= 12) {
+      return { pageContent, needsLedger: false };
+    }
+
+    // === COMPACTION NEEDED ===
+    const keepRecent = Math.min(4, Math.max(2, this.conversationHistory.length - 2));
+    const toCompact = this.conversationHistory.slice(0, -keepRecent);
+    const kept = this.conversationHistory.slice(-keepRecent);
+
+    if (toCompact.length === 0) {
+      // Can't compact further — trim page content instead
+      const availableForPage = budget.maxTotal - systemTokens - conversationTokens - extraTokens - budget.reserveForResponse;
+      if (availableForPage < pageTokens) {
+        const trimTo = Math.max(500, availableForPage * 3.5); // Convert tokens back to chars
+        const trimmed = pageContent.slice(0, Math.round(trimTo));
+        console.log(`[Agent] Trimmed page content: ${pageContent.length} → ${trimmed.length} chars`);
+        return { pageContent: trimmed, needsLedger: !!this._taskLedger };
+      }
+      return { pageContent, needsLedger: !!this._taskLedger };
+    }
+
+    // Extract structured data from messages being dropped
+    const entries = this._extractLedgerEntries(toCompact);
+    this._updateTaskLedger(entries);
+
+    // Replace conversation with ledger context + recent messages
+    const ledgerText = this._formatLedger();
+    this.conversationHistory = [
+      { role: "user", content: `${ledgerText}\n\nContinuing the task from where we left off.` },
+      { role: "assistant", content: '[{"type":"wait","params":{"ms":100}}]' },
+      ...kept,
+    ];
+
+    const newTokens = this._totalConversationTokens();
+    console.log(`[Agent] Context compacted: ${toCompact.length + kept.length} messages → ledger + ${kept.length} recent (${Math.round(conversationTokens)}→${Math.round(newTokens)} tokens)`);
+
+    // If STILL over budget after compaction, trim page content
+    const newTotal = systemTokens + newTokens + pageTokens + extraTokens + budget.reserveForResponse;
+    if (newTotal > budget.maxTotal) {
+      const availableForPage = budget.maxTotal - systemTokens - newTokens - extraTokens - budget.reserveForResponse;
+      const trimTo = Math.max(500, availableForPage * 3.5);
+      return { pageContent: pageContent.slice(0, Math.round(trimTo)), needsLedger: true };
+    }
+
+    return { pageContent, needsLedger: true };
+  }
+
   async getNextActions(taskInstruction, pageContent, extraContext) {
-    // Compact history if approaching token limits
-    this._compactHistory();
+    // Run context window management
+    const { pageContent: trimmedPage, needsLedger } = this._manageContext(pageContent, extraContext || "");
 
     let userMessage;
     if (this.conversationHistory.length === 0) {
-      userMessage = `Task: ${taskInstruction}\n\nCurrent page state:\n${pageContent}`;
+      userMessage = `Task: ${taskInstruction}\n\nCurrent page state:\n${trimmedPage}`;
     } else {
-      userMessage = `Page state after actions:\n${pageContent}`;
+      userMessage = `Page state after actions:\n${trimmedPage}`;
     }
 
-    // Inject session context
+    // Inject session context (failed actions, stuck warnings)
     if (extraContext) {
       userMessage += `\n\n${extraContext}`;
+    }
+
+    // Inject ledger on first message after compaction so LLM has context
+    if (needsLedger && this._taskLedger && this.conversationHistory.length <= 3) {
+      userMessage = `${this._formatLedger()}\n\nTask: ${taskInstruction}\n\n${userMessage}`;
     }
 
     userMessage += `\n\nContinue with the task. Return actions or "done" if complete.`;
