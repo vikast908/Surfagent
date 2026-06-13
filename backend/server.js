@@ -39,7 +39,10 @@ if (!API_KEY || API_KEY.startsWith("your-")) {
   process.exit(1);
 }
 
-const agentOpts = { provider: LLM_PROVIDER, apiKey: API_KEY };
+// Visual grounding on by default; set LLM_VISION=off to run text-only (cheaper, but blind).
+const LLM_VISION = (process.env.LLM_VISION || "on").toLowerCase() !== "off";
+
+const agentOpts = { provider: LLM_PROVIDER, apiKey: API_KEY, vision: LLM_VISION };
 
 const WS_AUTH_TOKEN = process.env.WS_AUTH_TOKEN || "surfagent_dev_token_2026";
 
@@ -68,6 +71,7 @@ async function init() {
   await browser.launch();
   console.log(`[Server] Browser launched`);
   console.log(`[Server] LLM provider: ${LLM_PROVIDER}`);
+  console.log(`[Server] Visual grounding: ${LLM_VISION ? "on" : "off"}`);
   console.log(`[Server] WebSocket server running on ws://localhost:${PORT}`);
 }
 

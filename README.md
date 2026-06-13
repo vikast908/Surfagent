@@ -87,6 +87,7 @@ npm start
 | **Interactive Manual Control** | Click, scroll, type directly on the browser screenshot |
 | **17 Action Types** | goto, click, type, hover, scroll, type_slowly, select_option, switch_tab, set_viewport, wait_for_network, check_validation, dismiss_overlay, and more |
 | **Accessibility Tree** | Uses Playwright's a11y API for reliable element targeting |
+| **Visual Grounding** | Feeds the page screenshot to the model so it can *see* canvas, icons, charts, and layout — not just the DOM (toggle with `LLM_VISION`) |
 | **Multi-Provider LLM** | OpenAI (GPT-4o) or Anthropic (Claude Sonnet) |
 
 ### Smart Automation

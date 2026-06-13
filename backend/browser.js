@@ -221,6 +221,17 @@ export class BrowserManager {
     }
   }
 
+  // Lean JPEG screenshot (base64) for visual grounding — no tab enumeration overhead.
+  async captureScreenshotB64() {
+    if (!this.page) return null;
+    try {
+      const buf = await this.page.screenshot({ type: "jpeg", quality: 70 });
+      return buf.toString("base64");
+    } catch {
+      return null;
+    }
+  }
+
   startStreaming(callback, intervalMs = 500) {
     this.stopStreaming();
     this.screenshotInterval = setInterval(async () => {

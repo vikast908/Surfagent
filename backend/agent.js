@@ -1,6 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import OpenAI from "openai";
-import { encoding_for_model } from "js-tiktoken";
+import { encodingForModel } from "js-tiktoken";
 
 const BROWSER_TOOLS = [
   {
@@ -124,6 +124,15 @@ TERMINAL:
 Every page has: URL + DOM tree + visible UI + interactive elements.
 After every action, the state changes. Always observe what changed before planning next.
 ALWAYS base your actions on the CURRENT page state, not on your training knowledge of what a website looks like.
+
+### Screenshot (visual grounding)
+You are usually given a SCREENSHOT of the current page alongside the text state. Use it to:
+- Disambiguate when the text/a11y state is unclear or incomplete.
+- Read text rendered in images, icons, canvas, or charts that the DOM doesn't expose.
+- Understand layout, spatial relationships, and which element is the primary call-to-action.
+- Verify the effect of your previous action (did the modal close? did results load?).
+IMPORTANT: still issue actions using "text"/"selector"/"label" values that exist in the page state.
+The screenshot is for understanding; the page state is the source of truth for selectors.
 
 ### Page State Format (compressed)
 The page state uses compressed encoding to minimize tokens:
@@ -323,7 +332,7 @@ ERROR RECOVERY:
 - If stuck → return needs_user with explanation.`;
 
 export class Agent {
-  constructor({ provider, apiKey, model }) {
+  constructor({ provider, apiKey, model, vision }) {
     this.provider = provider;
     if (provider === "openai") {
       this.client = new OpenAI({ apiKey });
@@ -332,10 +341,14 @@ export class Agent {
       this.client = new Anthropic({ apiKey });
       this.model = model || "claude-sonnet-4-20250514";
     }
+    // Visual grounding — feed the page screenshot to the (multimodal) model so it
+    // can SEE the page, not just the text/a11y state. Both default models support it.
+    this.vision = vision !== false;
+    this._pendingImage = null; // current-turn screenshot, attached at call time only
     try {
-      this._tokenizer = encoding_for_model(this.model.includes("claude") ? "gpt-4o" : this.model);
+      this._tokenizer = encodingForModel(this.model.includes("claude") ? "gpt-4o" : this.model);
     } catch {
-      this._tokenizer = encoding_for_model("gpt-4o");
+      this._tokenizer = encodingForModel("gpt-4o");
     }
     this.conversationHistory = [];
     this.paused = false;
@@ -358,6 +371,7 @@ export class Agent {
       reserveForResponse: 4000,
       reserveForPageState: 8000,
       reserveForRecent: 12000,
+      reserveForVision: 1600,  // Approx tokens a screenshot adds to the current turn
     };
   }
 
@@ -534,7 +548,8 @@ export class Agent {
     const pageTokens = this._estimateTokens(pageContent);
     const extraTokens = this._estimateTokens(extraContext);
     const conversationTokens = this._totalConversationTokens();
-    const totalEstimate = systemTokens + pageTokens + extraTokens + conversationTokens + budget.reserveForResponse;
+    const visionTokens = this.vision ? budget.reserveForVision : 0;
+    const totalEstimate = systemTokens + pageTokens + extraTokens + conversationTokens + visionTokens + budget.reserveForResponse;
 
     // If within budget, no action needed
     if (totalEstimate < budget.maxTotal && this.conversationHistory.length <= 12) {
@@ -584,7 +599,7 @@ export class Agent {
     return { pageContent, needsLedger: true };
   }
 
-  async getNextActions(taskInstruction, pageContent, extraContext) {
+  async getNextActions(taskInstruction, pageContent, extraContext, screenshot) {
     // Run context window management
     const { pageContent: trimmedPage, needsLedger } = this._manageContext(pageContent, extraContext || "");
 
@@ -609,11 +624,19 @@ export class Agent {
 
     this.conversationHistory.push({ role: "user", content: userMessage });
 
+    // Attach the screenshot to THIS turn only (kept out of conversationHistory so
+    // token-counting, ledger extraction and compaction keep working on plain strings).
+    this._pendingImage = (this.vision && screenshot) ? screenshot : null;
+
     let text;
-    if (this.provider === "openai") {
-      text = await this._callOpenAI();
-    } else {
-      text = await this._callAnthropic();
+    try {
+      if (this.provider === "openai") {
+        text = await this._callOpenAI();
+      } else {
+        text = await this._callAnthropic();
+      }
+    } finally {
+      this._pendingImage = null;
     }
     this.conversationHistory.push({ role: "assistant", content: text });
 
@@ -629,16 +652,47 @@ export class Agent {
     }
   }
 
+  // Build the provider message list. History stays as plain strings; if a
+  // screenshot is pending it's attached to the latest user turn as an image block.
+  _buildCallMessages(provider) {
+    const history = this.conversationHistory;
+    if (!this._pendingImage) {
+      return history.map((m) => ({ role: m.role, content: m.content }));
+    }
+    const lastUserIdx = history.length - 1; // current user turn is always last here
+    return history.map((m, i) => {
+      if (i === lastUserIdx && m.role === "user") {
+        if (provider === "anthropic") {
+          return {
+            role: "user",
+            content: [
+              { type: "text", text: m.content },
+              { type: "image", source: { type: "base64", media_type: "image/jpeg", data: this._pendingImage } },
+            ],
+          };
+        }
+        return {
+          role: "user",
+          content: [
+            { type: "text", text: m.content },
+            { type: "image_url", image_url: { url: `data:image/jpeg;base64,${this._pendingImage}` } },
+          ],
+        };
+      }
+      return { role: m.role, content: m.content };
+    });
+  }
+
   async _callAnthropic() {
     const response = await this.client.messages.create({
-      model: this.model, 
+      model: this.model,
       max_tokens: 2048,
-      system: SYSTEM_PROMPT, 
-      messages: this.conversationHistory,
+      system: SYSTEM_PROMPT,
+      messages: this._buildCallMessages("anthropic"),
       tools: BROWSER_TOOLS,
       tool_choice: { type: "tool", name: "execute_browser_actions" }
     });
-    
+
     const toolCall = response.content.find(c => c.type === "tool_use");
     if (toolCall) {
       return JSON.stringify(toolCall.input);
@@ -648,13 +702,13 @@ export class Agent {
 
   async _callOpenAI() {
     const response = await this.client.chat.completions.create({
-      model: this.model, 
+      model: this.model,
       max_tokens: 2048,
-      messages: [{ role: "system", content: SYSTEM_PROMPT }, ...this.conversationHistory],
+      messages: [{ role: "system", content: SYSTEM_PROMPT }, ...this._buildCallMessages("openai")],
       tools: OPENAI_TOOLS,
       tool_choice: { type: "function", function: { name: "execute_browser_actions" } }
     });
-    
+
     const toolCall = response.choices[0]?.message?.tool_calls?.[0];
     if (toolCall) {
       // Returns { plan: "...", actions: [...] }
@@ -775,9 +829,15 @@ export class Agent {
       }
 
       // ── Call LLM ───────────────────────────────────────────────
+      // Visual grounding: grab the current frame so the model can see the page.
+      let screenshotB64 = null;
+      if (this.vision) {
+        try { screenshotB64 = await browser.captureScreenshotB64(); } catch { /* text-only fallback */ }
+      }
+
       let planObj;
       try {
-        planObj = await this.getNextActions(taskInstruction, pageContent, extraContext);
+        planObj = await this.getNextActions(taskInstruction, pageContent, extraContext, screenshotB64);
         consecutiveFailures = 0;
         if (logger) logger.logLLMResponse(planObj);
       } catch (err) {
