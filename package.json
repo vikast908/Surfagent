@@ -1,5 +1,5 @@
 {
-  "name": "surfagent",
+  "name": "@vikast908/surfagent",
   "version": "1.0.0",
   "description": "AI Browser Agent that understands how websites work.",
   "type": "module",
