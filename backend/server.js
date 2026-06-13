@@ -3,7 +3,24 @@ import { BrowserManager } from "./browser.js";
 import { Agent } from "./agent.js";
 import { Logger } from "./logger.js";
 import { CredentialVault } from "./vault.js";
+import { MACROS_FILE } from "./config.js";
+import fs from "fs";
 import dotenv from "dotenv";
+
+// Helper to load/save macros
+function loadMacros() {
+  try {
+    if (fs.existsSync(MACROS_FILE)) {
+      return JSON.parse(fs.readFileSync(MACROS_FILE, "utf-8"));
+    }
+  } catch { /* ignore */ }
+  return [{ id: "1", title: "Test Macro", prompt: "Navigate to google.com and search for kittens" }];
+}
+function saveMacros(macros) {
+  try {
+    fs.writeFileSync(MACROS_FILE, JSON.stringify(macros, null, 2));
+  } catch { /* ignore */ }
+}
 
 dotenv.config();
 
@@ -92,6 +109,26 @@ wss.on("connection", (ws) => {
     switch (msg.type) {
       case "ping": {
         send("pong", {});
+        break;
+      }
+
+      // ── Macros ────────────────────────────────────────────────
+      case "macros_list": {
+        send("macros_list", { macros: loadMacros() });
+        break;
+      }
+      case "macro_save": {
+        const macros = loadMacros();
+        macros.push({ id: Math.random().toString(36).slice(2, 10), title: msg.title, prompt: msg.prompt });
+        saveMacros(macros);
+        send("macros_list", { macros: loadMacros() });
+        break;
+      }
+      case "macro_delete": {
+        let macros = loadMacros();
+        macros = macros.filter(m => m.id !== msg.id);
+        saveMacros(macros);
+        send("macros_list", { macros: loadMacros() });
         break;
       }
 
@@ -240,6 +277,12 @@ wss.on("connection", (ws) => {
             await browser.page?.keyboard.type(msg.text);
           } else if (msg.action === "press") {
             await browser.page?.keyboard.press(msg.key);
+          } else if (msg.action === "switch_tab") {
+            const pages = browser.context?.pages() || [];
+            if (msg.index >= 0 && msg.index < pages.length) {
+              browser.page = pages[msg.index];
+              await browser.page.bringToFront();
+            }
           }
         } catch (err) {
           send("error", { message: `Browser action failed: ${err.message}` });

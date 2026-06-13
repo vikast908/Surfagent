@@ -5,10 +5,14 @@ import { encoding_for_model } from "js-tiktoken";
 const BROWSER_TOOLS = [
   {
     name: "execute_browser_actions",
-    description: "Execute 1-3 browser actions sequentially. Use this to navigate, click, type, etc.",
+    description: "Formulate a short plan and execute 1-3 browser actions sequentially. Use this to navigate, click, type, extract data, etc.",
     input_schema: {
       type: "object",
       properties: {
+        plan: {
+          type: "string",
+          description: "A very brief explanation of what you intend to do in this step and why."
+        },
         actions: {
           type: "array",
           minItems: 1,
@@ -21,7 +25,8 @@ const BROWSER_TOOLS = [
                 enum: [
                   "goto", "click", "type", "press", "scroll", "wait", "dismiss_overlay",
                   "hover", "type_slowly", "select_option", "wait_for_network", "switch_tab",
-                  "check_validation", "set_viewport", "done", "captcha_detected", "needs_user"
+                  "check_validation", "set_viewport", "done", "captcha_detected", "needs_user",
+                  "extract_data"
                 ]
               },
               params: {
@@ -42,7 +47,8 @@ const BROWSER_TOOLS = [
                   width: { type: "number" },
                   height: { type: "number" },
                   summary: { type: "string" },
-                  reason: { type: "string" }
+                  reason: { type: "string" },
+                  data: { type: "string" }
                 }
               }
             },
@@ -50,7 +56,7 @@ const BROWSER_TOOLS = [
           }
         }
       },
-      required: ["actions"]
+      required: ["plan", "actions"]
     }
   }
 ];
@@ -85,11 +91,12 @@ ADVANCED:
 12. switch_tab — manage tabs
 13. check_validation — form errors
 14. set_viewport — mobile/desktop
+15. extract_data — extract information from the page state into a JSON string to return to the user.
 
 TERMINAL:
-15. done — task complete
-16. captcha_detected — user must solve
-17. needs_user — general user help
+16. done — task complete
+17. captcha_detected — user must solve
+18. needs_user — general user help
 
 ## CRITICAL RULES
 
@@ -576,7 +583,11 @@ export class Agent {
     this.conversationHistory.push({ role: "assistant", content: text });
 
     try {
-      return JSON.parse(text);
+      const parsed = JSON.parse(text);
+      if (!parsed.actions || !Array.isArray(parsed.actions)) {
+        parsed.actions = [];
+      }
+      return parsed; // Returns { plan, actions }
     } catch (err) {
       console.error("[Agent] Failed to parse tool response:", text);
       throw new Error(`Tool output validation failed: ${err.message}`);
@@ -595,9 +606,9 @@ export class Agent {
     
     const toolCall = response.content.find(c => c.type === "tool_use");
     if (toolCall) {
-      return JSON.stringify(toolCall.input.actions);
+      return JSON.stringify(toolCall.input);
     }
-    return "[]";
+    return '{"plan": "Waiting", "actions": []}';
   }
 
   async _callOpenAI() {
@@ -611,10 +622,10 @@ export class Agent {
     
     const toolCall = response.choices[0]?.message?.tool_calls?.[0];
     if (toolCall) {
-      const args = JSON.parse(toolCall.function.arguments);
-      return JSON.stringify(args.actions);
+      // Returns { plan: "...", actions: [...] }
+      return toolCall.function.arguments;
     }
-    return "[]";
+    return '{"plan": "Waiting", "actions": []}';
   }
 
   // ─── Agent loop ────────────────────────────────────────────────────
@@ -726,11 +737,11 @@ export class Agent {
       }
 
       // ── Call LLM ───────────────────────────────────────────────
-      let actions;
+      let planObj;
       try {
-        actions = await this.getNextActions(taskInstruction, pageContent, extraContext);
+        planObj = await this.getNextActions(taskInstruction, pageContent, extraContext);
         consecutiveFailures = 0;
-        if (logger) logger.logLLMResponse(actions);
+        if (logger) logger.logLLMResponse(planObj);
       } catch (err) {
         consecutiveFailures++;
         onError(`LLM error (attempt ${consecutiveFailures}): ${err.message}`);
@@ -743,6 +754,11 @@ export class Agent {
         await new Promise((r) => setTimeout(r, Math.min(1000 * Math.pow(2, consecutiveFailures - 1), 8000)));
         if (this.conversationHistory.at(-1)?.role === "user") this.conversationHistory.pop();
         step--; continue;
+      }
+
+      const actions = planObj.actions || [];
+      if (planObj.plan) {
+        onMessage(`**Plan:** ${planObj.plan}`);
       }
 
       // ── Execute actions ────────────────────────────────────────
@@ -759,6 +775,15 @@ export class Agent {
         }
         if (action.type === "type" && !action.params?.text) {
           onAction("type", "failed", "Skipped: missing text");
+          continue;
+        }
+
+        // Data Extraction
+        if (action.type === "extract_data") {
+          const extractedData = action.params?.data || "No data extracted";
+          onAction("extract_data", "done", `Extracted Data: ${extractedData.slice(0, 50)}...`);
+          onMessage(`**Extracted Data:**\n\`\`\`json\n${extractedData}\n\`\`\``);
+          if (logger) logger.logAction("extract_data", extractedData);
           continue;
         }
 
