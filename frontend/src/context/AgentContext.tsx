@@ -41,6 +41,12 @@ interface AgentContextType {
   connectionState: string;
   toast: string | null;
   setToast: (msg: string | null) => void;
+  soundEnabled: boolean;
+  setSoundEnabled: (on: boolean) => void;
+  pendingTask: string | null;
+  confirmPendingTask: () => void;
+  cancelPendingTask: () => void;
+  reconnect: () => void;
   handleSendMessage: (content: string) => void;
   handleCredentialSubmit: (creds: Record<string, string>) => void;
   handleClearChat: () => void;
@@ -84,37 +90,40 @@ function saveMessages(msgs: ChatMessage[]) {
   try { localStorage.setItem("surfagent_messages", JSON.stringify(msgs.slice(-100))); } catch { /* ignore */ }
 }
 
-function playNotificationSound() {
+// One shared AudioContext reused for every tone. Creating a new context per
+// sound (the old approach) leaks contexts and silently dies once the browser's
+// ~6-context limit is hit, killing audio mid-task.
+let _audioCtx: AudioContext | null = null;
+function getAudioCtx(): AudioContext | null {
+  if (typeof window === "undefined") return null;
   try {
-    const ctx = new AudioContext();
+    const Ctor = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctor) return null;
+    if (!_audioCtx) _audioCtx = new Ctor();
+    if (_audioCtx.state === "suspended") void _audioCtx.resume();
+    return _audioCtx;
+  } catch { return null; }
+}
+
+function playTone(freq: number, gainVal: number, duration: number) {
+  const ctx = getAudioCtx();
+  if (!ctx) return;
+  try {
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.connect(gain);
     gain.connect(ctx.destination);
-    osc.frequency.value = 800;
+    osc.frequency.value = freq;
     osc.type = "sine";
-    gain.gain.value = 0.08;
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.3);
+    gain.gain.value = gainVal;
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + duration);
     osc.start(ctx.currentTime);
-    osc.stop(ctx.currentTime + 0.3);
+    osc.stop(ctx.currentTime + duration);
   } catch { /* ignore */ }
 }
 
-function playTickSound() {
-  try {
-    const ctx = new AudioContext();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.frequency.value = 1200;
-    osc.type = "sine";
-    gain.gain.value = 0.02;
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.05);
-    osc.start(ctx.currentTime);
-    osc.stop(ctx.currentTime + 0.05);
-  } catch { /* ignore */ }
-}
+const playNotificationSound = () => playTone(800, 0.08, 0.3);
+const playTickSound = () => playTone(1200, 0.02, 0.05);
 
 export function AgentProvider({ children }: { children: ReactNode }) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -133,10 +142,26 @@ export function AgentProvider({ children }: { children: ReactNode }) {
   const [savedCredentials, setSavedCredentials] = useState<SavedCredential[]>([]);
   const [macros, setMacros] = useState<Macro[]>([]);
   const [toast, setToast] = useState<string | null>(null);
+  const [soundEnabled, setSoundEnabledState] = useState(true);
+  const soundEnabledRef = useRef(true);
+  const [pendingTask, setPendingTask] = useState<string | null>(null);
   const prevConnectionRef = useRef<string>("connecting");
 
   const wsUrl = process.env.NEXT_PUBLIC_WS_URL || "ws://localhost:8080";
-  const { isConnected, connectionState, send, on } = useWebSocket(wsUrl);
+  const { isConnected, connectionState, send, on, reconnect } = useWebSocket(wsUrl);
+
+  // Sound preference — persisted, read by WebSocket callbacks via a ref.
+  useEffect(() => {
+    const saved = typeof window !== "undefined" ? localStorage.getItem("surfagent_sound") : null;
+    const enabled = saved !== "off";
+    setSoundEnabledState(enabled);
+    soundEnabledRef.current = enabled;
+  }, []);
+  const setSoundEnabled = useCallback((enabled: boolean) => {
+    setSoundEnabledState(enabled);
+    soundEnabledRef.current = enabled;
+    try { localStorage.setItem("surfagent_sound", enabled ? "on" : "off"); } catch { /* ignore */ }
+  }, []);
 
   useEffect(() => { setMessages(loadMessages()); }, []);
   useEffect(() => { if (messages.length > 0) saveMessages(messages); }, [messages]);
@@ -178,7 +203,7 @@ export function AgentProvider({ children }: { children: ReactNode }) {
     on("action", (data: Record<string, unknown>) => {
       const label = (data.detail as string) || (data.action as string);
       const status = data.status as StepEntry["status"];
-      if (status === "done") playTickSound();
+      if (status === "done" && soundEnabledRef.current) playTickSound();
       setCurrentAction(label);
       setSteps((prev) => {
         let next;
@@ -204,8 +229,8 @@ export function AgentProvider({ children }: { children: ReactNode }) {
           stepsRef.current = next;
           return next;
         });
-        if (status === "completed") { playNotificationSound(); setToast("Task completed"); }
-        if (status === "error") { playNotificationSound(); setToast("Task failed"); }
+        if (status === "completed") { if (soundEnabledRef.current) playNotificationSound(); setToast("Task completed"); }
+        if (status === "error") { if (soundEnabledRef.current) playNotificationSound(); setToast("Task failed"); }
         if (status !== "idle") setCurrentGoal("");
       }
     });
@@ -244,12 +269,26 @@ export function AgentProvider({ children }: { children: ReactNode }) {
     }
   }, [isConnected, send]);
 
-  const handleSendMessage = useCallback((content: string) => {
-    if (agentStatus === "running" || agentStatus === "paused" || agentStatus === "takeover") send("control", { action: "stop" });
+  const dispatchTask = useCallback((content: string, replacing: boolean) => {
+    if (replacing) send("control", { action: "stop" });
     setSteps([]); stepsRef.current = []; setIsManualMode(false); setCurrentGoal(content); setCredentialRequest(null);
     setMessages((prev) => [...prev, { id: genId(), role: "user", content, timestamp: new Date() }]);
-    setTimeout(() => { send("task", { instruction: content }); setAgentStatus("running"); setCurrentAction("Starting task..."); }, 300);
-  }, [send, agentStatus]);
+    const fire = () => { send("task", { instruction: content }); setAgentStatus("running"); setCurrentAction("Starting task..."); };
+    // Only delay when we just told the backend to stop a running task.
+    if (replacing) setTimeout(fire, 300); else fire();
+  }, [send]);
+
+  const handleSendMessage = useCallback((content: string) => {
+    const active = agentStatus === "running" || agentStatus === "paused" || agentStatus === "takeover";
+    // Don't silently kill an in-flight task — ask first (error prevention).
+    if (active) { setPendingTask(content); return; }
+    dispatchTask(content, false);
+  }, [agentStatus, dispatchTask]);
+
+  const confirmPendingTask = useCallback(() => {
+    if (pendingTask) { dispatchTask(pendingTask, true); setPendingTask(null); }
+  }, [pendingTask, dispatchTask]);
+  const cancelPendingTask = useCallback(() => setPendingTask(null), []);
 
   const handleCredentialSubmit = useCallback((creds: Record<string, string>) => {
     send("credentials", creds); setCredentialRequest(null);
@@ -316,6 +355,7 @@ export function AgentProvider({ children }: { children: ReactNode }) {
   const value = {
     messages, steps, screenshot, currentUrl, tabs, activeTabIndex, elements, currentAction, agentStatus, isManualMode, currentGoal,
     credentialRequest, savedCredentials, macros, isConnected, connectionState, toast, setToast,
+    soundEnabled, setSoundEnabled, pendingTask, confirmPendingTask, cancelPendingTask, reconnect,
     handleSendMessage, handleCredentialSubmit, handleClearChat, handlePause, handleResume,
     handleStop, handleToggleManual, handleHandBack, handleBrowserClick, handleBrowserScroll,
     handleBrowserType, handleBrowserKeyPress, handleNavigate, handleSwitchTab, handleRestartBrowser,

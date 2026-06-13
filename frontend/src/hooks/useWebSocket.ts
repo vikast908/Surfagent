@@ -77,5 +77,13 @@ export function useWebSocket(url: string) {
     handlersRef.current.set(type, handler);
   }, []);
 
-  return { isConnected: connectionState === "connected", connectionState, send, on };
+  // Manual recovery for the dead-end state after auto-retries are exhausted.
+  const reconnect = useCallback(() => {
+    clearTimeout(reconnectTimeoutRef.current);
+    retriesRef.current = 0;
+    setConnectionState("connecting");
+    connect();
+  }, [connect]);
+
+  return { isConnected: connectionState === "connected", connectionState, send, on, reconnect };
 }

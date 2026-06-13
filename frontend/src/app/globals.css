@@ -18,6 +18,19 @@ body {
   font-family: 'Inter', system-ui, -apple-system, sans-serif;
 }
 
+/* Keyboard-only focus ring fallback for anything that doesn't set its own */
+:focus-visible {
+  outline: 2px solid #6366F1;
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+/* Don't double-ring mouse clicks on buttons/inputs */
+:focus:not(:focus-visible) { outline: none; }
+
+/* Hide scrollbar where chrome would be noise (tab strip) but keep scrollability */
+.no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+.no-scrollbar::-webkit-scrollbar { display: none; }
+
 @keyframes spin-slow { to { transform: rotate(360deg); } }
 .animate-spin-slow { animation: spin-slow 1.5s linear infinite; }
 
@@ -82,6 +95,17 @@ body {
   user-select: none;
   touch-action: none;
 }
-.resize-handle:hover, .resize-handle:active {
-  background: rgba(79, 70, 229, 0.15);
+.resize-handle:hover, .resize-handle:active, .resize-handle:focus-visible {
+  background: rgba(79, 70, 229, 0.4);
+}
+
+/* Respect users who ask for less motion: kill all looping/entrance animation.
+   WCAG 2.3.3 — the execution glow, spinners, pings, shimmer and slide-ins all stop. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
 }
