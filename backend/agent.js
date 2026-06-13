@@ -13,6 +13,15 @@ const BROWSER_TOOLS = [
           type: "string",
           description: "A very brief explanation of what you intend to do in this step and why."
         },
+        confidence: {
+          type: "string",
+          enum: ["high", "medium", "low"],
+          description: "Your confidence that this step moves the task forward correctly."
+        },
+        risk: {
+          type: "string",
+          description: "A short note on any risk or caveat for this step (e.g. 'Payment step requires user confirmation'), or 'none' if low risk."
+        },
         actions: {
           type: "array",
           minItems: 1,
@@ -222,6 +231,12 @@ ACTIONS:
 - After navigation/form submit → add wait 1-2s.
 - Prefer text > aria-label > placeholder > name > CSS selector.
 
+SELF-ASSESSMENT (every step):
+- "confidence": "high" | "medium" | "low" — how sure you are this step is correct.
+  Lower it when the page is ambiguous, a selector is a guess, or you've retried.
+- "risk": one short phrase naming any caveat (e.g. "Irreversible: places the order",
+  "Login may be required next", "Unsure the search box matched"), or "none".
+
 SECURITY:
 - NEVER type usernames, emails, passwords, credit cards, or personal data.
 - For ANY login/auth page → return needs_user with "Login required — need credentials".
@@ -333,6 +348,8 @@ export class Agent {
     this._goalDriftWarned = false;
     this._lastPageState = null;
     this._stuckCount = 0;
+    // Surfaced "Memory layer" — what the agent has seen/learned (sent to the UI)
+    this._memory = { pagesVisited: [], keyFacts: [] };
     // Context window management
     this._taskLedger = null;   // Running structured summary of everything done
     this._contextBudget = {
@@ -356,6 +373,24 @@ export class Agent {
     this._lastPageState = null;
     this._stuckCount = 0;
     this._taskLedger = null;
+    this._memory = { pagesVisited: [], keyFacts: [] };
+  }
+
+  // ─── Surfaced memory (UI "Memory layer") ───────────────────────────
+  _recordPage(url) {
+    if (!url) return;
+    if (!this._memory.pagesVisited.includes(url)) {
+      this._memory.pagesVisited.push(url);
+      if (this._memory.pagesVisited.length > 12) this._memory.pagesVisited = this._memory.pagesVisited.slice(-12);
+    }
+  }
+  _recordFact(fact) {
+    if (!fact) return;
+    this._memory.keyFacts.push(fact);
+    if (this._memory.keyFacts.length > 10) this._memory.keyFacts = this._memory.keyFacts.slice(-10);
+  }
+  _memorySnapshot() {
+    return { pagesVisited: [...this._memory.pagesVisited], keyFacts: [...this._memory.keyFacts] };
   }
 
   pause() { this.paused = true; }
@@ -631,8 +666,9 @@ export class Agent {
   // ─── Agent loop ────────────────────────────────────────────────────
 
   async run(taskInstruction, browser, callbacks) {
-    const { onAction, onThinking, onMessage, onStatus, onError, onCaptcha, onLoginDetected, logger } = callbacks;
+    const { onAction, onThinking, onMessage, onStatus, onError, onCaptcha, onLoginDetected, onConfidence, onMemory, logger } = callbacks;
     this.reset();
+    const emitMemory = () => { if (onMemory) onMemory(this._memorySnapshot()); };
 
     onStatus("running");
     onMessage(`Starting task: "${taskInstruction}" [${this.provider}/${this.model}]`);
@@ -704,6 +740,8 @@ export class Agent {
         this._stuckCount = 0;
       }
       this._lastPageState = currentState;
+      this._recordPage(currentState.url);
+      emitMemory();
 
       // ── Build context for LLM ──────────────────────────────────
       const pageContent = await browser.getPageContent();
@@ -760,6 +798,11 @@ export class Agent {
       if (planObj.plan) {
         onMessage(`**Plan:** ${planObj.plan}`);
       }
+      // Confidence layer — surface the model's self-assessment for this step
+      if (onConfidence) {
+        const risk = planObj.risk && String(planObj.risk).toLowerCase() !== "none" ? String(planObj.risk) : "";
+        onConfidence({ level: planObj.confidence || "medium", risk });
+      }
 
       // ── Execute actions ────────────────────────────────────────
       for (const action of actions) {
@@ -784,6 +827,8 @@ export class Agent {
           onAction("extract_data", "done", `Extracted Data: ${extractedData.slice(0, 50)}...`);
           onMessage(`**Extracted Data:**\n\`\`\`json\n${extractedData}\n\`\`\``);
           if (logger) logger.logAction("extract_data", extractedData);
+          this._recordFact(`Extracted data from ${browser.getUrl()}`);
+          emitMemory();
           continue;
         }
 
@@ -805,6 +850,8 @@ export class Agent {
             if (this.stopped) break;
             break;
           }
+          this._recordFact(`Completed: ${action.params?.summary || "task"}`);
+          emitMemory();
           onMessage(action.params?.summary || "Task completed.");
           onStatus("completed");
           return;

@@ -193,6 +193,12 @@ wss.on("connection", (ws) => {
             onError: (message) => {
               send("error", { message });
             },
+            onConfidence: (data) => {
+              send("confidence", data);
+            },
+            onMemory: (data) => {
+              send("memory", data);
+            },
             onCaptcha: async () => {
               agent.pause();
               logger.logTakeover("Blocker detected — manual control");

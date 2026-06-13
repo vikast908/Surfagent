@@ -5,6 +5,7 @@ import type { CSSProperties } from "react";
 import ChatPanel from "@/components/ChatPanel";
 import BrowserView from "@/components/BrowserView";
 import { useAgent } from "@/context/AgentContext";
+import type { Confidence, AgentMemory } from "@/context/AgentContext";
 
 // Toast notification component
 function Toast({ message, onDone }: { message: string; onDone: () => void }) {
@@ -55,13 +56,102 @@ function ConfirmDialog({ title, body, confirmLabel, danger, onConfirm, onCancel 
   );
 }
 
+// Confidence pill — maps the agent's self-assessment to a semantic color
+function ConfidencePill({ level }: { level: string }) {
+  const map: Record<string, string> = {
+    high: "bg-success/15 text-success border-success/40",
+    medium: "bg-warning/15 text-warning border-warning/40",
+    low: "bg-error/15 text-error border-error/40",
+  };
+  const cls = map[level] || "bg-bg-elevated text-text-muted border-border-strong";
+  return (
+    <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full border ${cls}`}>
+      {level} confidence
+    </span>
+  );
+}
+
+// Cognitive layers — Plan (now), Confidence + Risk, and Memory (what it has seen).
+// Collapsible to stay calm; surfaces the agent's reasoning per design.txt.
+function CognitivePanel({ plan, confidence, memory }: { plan: string; confidence: Confidence | null; memory: AgentMemory | null }) {
+  const [open, setOpen] = useState(true);
+  const [memOpen, setMemOpen] = useState(false);
+  const hasMemory = !!memory && (memory.pagesVisited.length > 0 || memory.keyFacts.length > 0);
+  if (!plan && !confidence && !hasMemory) return null;
+
+  return (
+    <div className="px-4 py-2.5 bg-bg-surface border-b border-border-subtle animate-slide-in">
+      <button onClick={() => setOpen(!open)} aria-expanded={open}
+        className="flex items-center gap-2 w-full text-left group">
+        <svg aria-hidden="true" className="w-3.5 h-3.5 text-accent-text flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+          <path strokeLinecap="round" strokeLinejoin="round" d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z" />
+        </svg>
+        <span className="text-[11px] font-bold uppercase tracking-wider text-text-muted">Agent Reasoning</span>
+        {confidence && <div className="ml-auto"><ConfidencePill level={confidence.level} /></div>}
+        <span aria-hidden="true" className={`text-text-muted ${confidence ? "ml-1.5" : "ml-auto"}`}>{open ? "▾" : "▸"}</span>
+      </button>
+
+      {open && (
+        <div className="mt-2 space-y-2">
+          {plan && (
+            <div>
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-text-muted block mb-0.5">Plan</span>
+              <p className="text-xs text-text-secondary leading-snug">{plan}</p>
+            </div>
+          )}
+          {confidence?.risk && (
+            <div className="flex items-start gap-1.5">
+              <svg aria-hidden="true" className="w-3.5 h-3.5 text-warning flex-shrink-0 mt-px" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+              </svg>
+              <p className="text-[11px] text-warning leading-snug"><span className="font-semibold">Risk:</span> {confidence.risk}</p>
+            </div>
+          )}
+          {hasMemory && (
+            <div>
+              <button onClick={() => setMemOpen(!memOpen)} aria-expanded={memOpen}
+                className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-text-muted hover:text-text-secondary">
+                <span aria-hidden="true">{memOpen ? "▾" : "▸"}</span>
+                Memory · {memory!.pagesVisited.length} page{memory!.pagesVisited.length === 1 ? "" : "s"} visited
+              </button>
+              {memOpen && (
+                <div className="mt-1.5 space-y-1.5 pl-3">
+                  {memory!.keyFacts.length > 0 && (
+                    <ul className="space-y-0.5">
+                      {memory!.keyFacts.map((f, i) => (
+                        <li key={i} className="text-[11px] text-text-secondary leading-snug flex gap-1.5">
+                          <span aria-hidden="true" className="text-success">✓</span>{f}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {memory!.pagesVisited.length > 0 && (
+                    <div className="flex flex-wrap gap-1">
+                      {memory!.pagesVisited.map((u, i) => {
+                        let host = u;
+                        try { host = new URL(u).hostname.replace("www.", ""); } catch { /* keep raw */ }
+                        return <span key={i} title={u} className="text-[10px] font-mono text-text-muted bg-bg-elevated rounded px-1.5 py-0.5 border border-border-subtle truncate max-w-[140px]">{host}</span>;
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 type ConfirmState = { title: string; body?: string; confirmLabel: string; danger?: boolean; onConfirm: () => void } | null;
 
 export default function Home() {
   const {
     messages, steps, screenshot, currentUrl, currentAction, agentStatus, isManualMode, currentGoal,
     credentialRequest, savedCredentials, macros, isConnected, connectionState, toast, setToast,
-    soundEnabled, setSoundEnabled, pendingTask, confirmPendingTask, cancelPendingTask, reconnect,
+    soundEnabled, setSoundEnabled, theme, setTheme, currentPlan, confidence, memory,
+    pendingTask, confirmPendingTask, cancelPendingTask, reconnect,
     tabs, activeTabIndex, elements, handleSwitchTab,
     handleSendMessage, handleCredentialSubmit, handleClearChat, handlePause, handleResume,
     handleStop, handleToggleManual, handleHandBack, handleBrowserClick, handleBrowserScroll,
@@ -244,6 +334,9 @@ export default function Home() {
           </div>
         )}
 
+        {/* Cognitive layers — Plan / Confidence / Memory */}
+        <CognitivePanel plan={currentPlan} confidence={confidence} memory={memory} />
+
         {/* Macros panel */}
         {showMacros && (
           <div className="px-4 py-3 border-b border-border-subtle bg-bg-elevated/30 space-y-3 animate-slide-in">
@@ -320,6 +413,15 @@ export default function Home() {
               <input type="checkbox" checked={soundEnabled} onChange={(e) => setSoundEnabled(e.target.checked)}
                 className="w-4 h-4 rounded accent-accent" />
             </label>
+            <div className="flex items-center justify-between gap-2 bg-bg-elevated rounded-md px-3 py-2 border border-border-subtle">
+              <span className="text-xs text-text-secondary">Theme</span>
+              <div role="group" aria-label="Theme" className="flex rounded-md border border-border-strong overflow-hidden">
+                <button onClick={() => setTheme("dark")} aria-pressed={theme === "dark"}
+                  className={`px-3 py-1 text-[11px] font-semibold transition-colors ${theme === "dark" ? "bg-accent text-white" : "text-text-secondary hover:text-text-primary"}`}>Dark</button>
+                <button onClick={() => setTheme("light")} aria-pressed={theme === "light"}
+                  className={`px-3 py-1 text-[11px] font-semibold transition-colors ${theme === "light" ? "bg-accent text-white" : "text-text-secondary hover:text-text-primary"}`}>Light</button>
+              </div>
+            </div>
 
             <div className="flex items-center justify-between pt-1">
               <span className="text-sm font-semibold text-text-primary">Saved Logins</span>

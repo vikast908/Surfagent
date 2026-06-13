@@ -9,16 +9,33 @@ const config: Config = {
   theme: {
     extend: {
       colors: {
-        bg: { DEFAULT: "#0B0F14", surface: "#111827", elevated: "#1F2937" },
-        border: { subtle: "#2A3340", strong: "#3D4757" },
-        // text.muted lifted #6B7280 -> #8B94A3 to clear WCAG AA (4.5:1) on the
-        // dark surfaces; faint/tertiary is the old value, only for non-text decoration.
-        text: { primary: "#E5E7EB", secondary: "#A8B0BD", muted: "#8B94A3", faint: "#6B7280" },
-        accent: { DEFAULT: "#4F46E5", hover: "#6366F1", text: "#A5B4FC" },
-        success: "#22C55E",
-        error: "#EF4444",
-        warning: "#F59E0B",
-        info: "#38BDF8",
+        // Tokens resolve to CSS vars (RGB channels) defined in globals.css so a
+        // single [data-theme] swap retints the whole app; <alpha-value> keeps
+        // every /opacity utility (bg-accent/10, text-error/80, …) working.
+        bg: {
+          DEFAULT: "rgb(var(--bg) / <alpha-value>)",
+          surface: "rgb(var(--bg-surface) / <alpha-value>)",
+          elevated: "rgb(var(--bg-elevated) / <alpha-value>)",
+        },
+        border: {
+          subtle: "rgb(var(--border-subtle) / <alpha-value>)",
+          strong: "rgb(var(--border-strong) / <alpha-value>)",
+        },
+        text: {
+          primary: "rgb(var(--text-primary) / <alpha-value>)",
+          secondary: "rgb(var(--text-secondary) / <alpha-value>)",
+          muted: "rgb(var(--text-muted) / <alpha-value>)",
+          faint: "rgb(var(--text-faint) / <alpha-value>)",
+        },
+        accent: {
+          DEFAULT: "rgb(var(--accent) / <alpha-value>)",
+          hover: "rgb(var(--accent-hover) / <alpha-value>)",
+          text: "rgb(var(--accent-text) / <alpha-value>)",
+        },
+        success: "rgb(var(--success) / <alpha-value>)",
+        error: "rgb(var(--error) / <alpha-value>)",
+        warning: "rgb(var(--warning) / <alpha-value>)",
+        info: "rgb(var(--info) / <alpha-value>)",
       },
       fontFamily: {
         sans: ["Inter", "system-ui", "sans-serif"],

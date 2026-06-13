@@ -22,6 +22,10 @@ export interface InteractiveElement {
   bbox: { x: number; y: number; width: number; height: number; };
 }
 
+export type Theme = "dark" | "light";
+export interface Confidence { level: "high" | "medium" | "low" | string; risk: string; }
+export interface AgentMemory { pagesVisited: string[]; keyFacts: string[]; }
+
 interface AgentContextType {
   messages: ChatMessage[];
   steps: StepEntry[];
@@ -43,6 +47,11 @@ interface AgentContextType {
   setToast: (msg: string | null) => void;
   soundEnabled: boolean;
   setSoundEnabled: (on: boolean) => void;
+  theme: Theme;
+  setTheme: (t: Theme) => void;
+  currentPlan: string;
+  confidence: Confidence | null;
+  memory: AgentMemory | null;
   pendingTask: string | null;
   confirmPendingTask: () => void;
   cancelPendingTask: () => void;
@@ -144,6 +153,10 @@ export function AgentProvider({ children }: { children: ReactNode }) {
   const [toast, setToast] = useState<string | null>(null);
   const [soundEnabled, setSoundEnabledState] = useState(true);
   const soundEnabledRef = useRef(true);
+  const [theme, setThemeState] = useState<Theme>("dark");
+  const [currentPlan, setCurrentPlan] = useState("");
+  const [confidence, setConfidence] = useState<Confidence | null>(null);
+  const [memory, setMemory] = useState<AgentMemory | null>(null);
   const [pendingTask, setPendingTask] = useState<string | null>(null);
   const prevConnectionRef = useRef<string>("connecting");
 
@@ -161,6 +174,17 @@ export function AgentProvider({ children }: { children: ReactNode }) {
     setSoundEnabledState(enabled);
     soundEnabledRef.current = enabled;
     try { localStorage.setItem("surfagent_sound", enabled ? "on" : "off"); } catch { /* ignore */ }
+  }, []);
+
+  // Theme — read persisted value (the no-FOUC script already applied it to <html>)
+  useEffect(() => {
+    const saved = typeof window !== "undefined" ? localStorage.getItem("surfagent_theme") : null;
+    if (saved === "light" || saved === "dark") setThemeState(saved);
+  }, []);
+  const setTheme = useCallback((t: Theme) => {
+    setThemeState(t);
+    if (typeof document !== "undefined") document.documentElement.setAttribute("data-theme", t);
+    try { localStorage.setItem("surfagent_theme", t); } catch { /* ignore */ }
   }, []);
 
   useEffect(() => { setMessages(loadMessages()); }, []);
@@ -191,6 +215,11 @@ export function AgentProvider({ children }: { children: ReactNode }) {
     on("agent_message", (data: Record<string, unknown>) => {
       const currentSteps = stepsRef.current;
       const content = data.content as string;
+      // Route the per-step plan into the Plan layer instead of the chat stream.
+      if (typeof content === "string" && content.startsWith("**Plan:** ")) {
+        setCurrentPlan(content.replace("**Plan:** ", ""));
+        return;
+      }
       if (currentSteps.length > 0) {
         const finalized = currentSteps.map((s) => s.status === "running" ? { ...s, status: "done" as const } : s);
         setMessages((msgs) => [...msgs, { id: genId(), role: "agent", content, timestamp: new Date(), steps: finalized }]);
@@ -223,7 +252,7 @@ export function AgentProvider({ children }: { children: ReactNode }) {
       const status = data.status as AgentStatus;
       setAgentStatus(status);
       if (status === "completed" || status === "error" || status === "idle") {
-        setCurrentAction(""); setIsManualMode(false);
+        setCurrentAction(""); setIsManualMode(false); setCurrentPlan(""); setConfidence(null);
         setSteps((prev) => {
           const next = prev.map((s) => s.status === "running" ? { ...s, status: status === "error" ? "failed" as const : "done" as const } : s);
           stepsRef.current = next;
@@ -260,6 +289,15 @@ export function AgentProvider({ children }: { children: ReactNode }) {
     on("macros_list", (data: Record<string, unknown>) => {
       setMacros((data.macros as Macro[]) || []);
     });
+    on("confidence", (data: Record<string, unknown>) => {
+      setConfidence({ level: (data.level as string) || "medium", risk: (data.risk as string) || "" });
+    });
+    on("memory", (data: Record<string, unknown>) => {
+      setMemory({
+        pagesVisited: (data.pagesVisited as string[]) || [],
+        keyFacts: (data.keyFacts as string[]) || [],
+      });
+    });
   }, [on, addAgentMessage, addErrorMessage]);
 
   useEffect(() => {
@@ -272,6 +310,7 @@ export function AgentProvider({ children }: { children: ReactNode }) {
   const dispatchTask = useCallback((content: string, replacing: boolean) => {
     if (replacing) send("control", { action: "stop" });
     setSteps([]); stepsRef.current = []; setIsManualMode(false); setCurrentGoal(content); setCredentialRequest(null);
+    setCurrentPlan(""); setConfidence(null); setMemory(null);
     setMessages((prev) => [...prev, { id: genId(), role: "user", content, timestamp: new Date() }]);
     const fire = () => { send("task", { instruction: content }); setAgentStatus("running"); setCurrentAction("Starting task..."); };
     // Only delay when we just told the backend to stop a running task.
@@ -297,12 +336,13 @@ export function AgentProvider({ children }: { children: ReactNode }) {
 
   const handleClearChat = useCallback(() => {
     setMessages([]); setSteps([]); stepsRef.current = []; setCurrentAction(""); setCurrentGoal(""); setCredentialRequest(null);
+    setCurrentPlan(""); setConfidence(null); setMemory(null);
     localStorage.removeItem("surfagent_messages");
   }, []);
 
   const handlePause = useCallback(() => { send("control", { action: "pause" }); setAgentStatus("paused"); }, [send]);
   const handleResume = useCallback(() => { send("control", { action: "resume" }); setIsManualMode(false); setAgentStatus("running"); }, [send]);
-  const handleStop = useCallback(() => { send("control", { action: "stop" }); setAgentStatus("idle"); setCurrentAction(""); setSteps([]); stepsRef.current = []; setIsManualMode(false); setCurrentGoal(""); setCredentialRequest(null); }, [send]);
+  const handleStop = useCallback(() => { send("control", { action: "stop" }); setAgentStatus("idle"); setCurrentAction(""); setSteps([]); stepsRef.current = []; setIsManualMode(false); setCurrentGoal(""); setCredentialRequest(null); setCurrentPlan(""); setConfidence(null); }, [send]);
   const handleToggleManual = useCallback(() => { send("control", { action: "takeover" }); setIsManualMode(true); setAgentStatus("takeover"); setCurrentAction("Manual control"); }, [send]);
   const handleHandBack = useCallback(() => { send("control", { action: "handback" }); setIsManualMode(false); setAgentStatus("running"); }, [send]);
   const handleBrowserClick = useCallback((x: number, y: number) => send("browser_action", { action: "click", x, y }), [send]);
@@ -314,7 +354,7 @@ export function AgentProvider({ children }: { children: ReactNode }) {
     send("browser_action", { action: "switch_tab", index });
   }, [send]);
 
-  const handleRestartBrowser = useCallback(() => { send("control", { action: "restart_browser" }); setAgentStatus("idle"); setScreenshot(null); setCurrentUrl(""); setCurrentAction(""); setSteps([]); setIsManualMode(false); setCurrentGoal(""); setCredentialRequest(null); }, [send]);
+  const handleRestartBrowser = useCallback(() => { send("control", { action: "restart_browser" }); setAgentStatus("idle"); setScreenshot(null); setCurrentUrl(""); setCurrentAction(""); setSteps([]); setIsManualMode(false); setCurrentGoal(""); setCredentialRequest(null); setCurrentPlan(""); setConfidence(null); setMemory(null); }, [send]);
 
   const handleExportLog = useCallback(() => {
     const data = { messages, goal: currentGoal, timestamp: new Date().toISOString() };
@@ -355,7 +395,8 @@ export function AgentProvider({ children }: { children: ReactNode }) {
   const value = {
     messages, steps, screenshot, currentUrl, tabs, activeTabIndex, elements, currentAction, agentStatus, isManualMode, currentGoal,
     credentialRequest, savedCredentials, macros, isConnected, connectionState, toast, setToast,
-    soundEnabled, setSoundEnabled, pendingTask, confirmPendingTask, cancelPendingTask, reconnect,
+    soundEnabled, setSoundEnabled, theme, setTheme, currentPlan, confidence, memory,
+    pendingTask, confirmPendingTask, cancelPendingTask, reconnect,
     handleSendMessage, handleCredentialSubmit, handleClearChat, handlePause, handleResume,
     handleStop, handleToggleManual, handleHandBack, handleBrowserClick, handleBrowserScroll,
     handleBrowserType, handleBrowserKeyPress, handleNavigate, handleSwitchTab, handleRestartBrowser,
