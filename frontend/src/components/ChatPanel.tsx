@@ -35,7 +35,6 @@ interface ChatPanelProps {
   credentialRequest: { fields: string[] } | null;
   onCredentialSubmit: (creds: Record<string, string>) => void;
   currentUrl: string;
-  currentGoal: string;
 }
 
 const StepItem = memo(function StepItem({ step }: { step: StepEntry }) {
@@ -90,42 +89,6 @@ function StepGroup({ steps }: { steps: StepEntry[] }) {
         <span>{doneCount} completed{failedCount > 0 ? `, ${failedCount} failed` : ""} — {steps.length} steps</span>
       </button>
       {expanded && steps.map((s) => <StepItem key={s.id} step={s} />)}
-    </div>
-  );
-}
-
-function GoalChecklist({ steps, currentGoal }: { steps: StepEntry[]; currentGoal: string }) {
-  // Heuristic-based goal splitting for the checklist
-  // In a real app, the LLM would provide these sub-goals
-  const subGoals = [
-    { label: "Initialize Task", done: steps.length > 0 },
-    { label: "Navigate & Search", done: steps.some(s => s.label.toLowerCase().includes("navigat") || s.label.toLowerCase().includes("search")) },
-    { label: "Interact with Content", done: steps.some(s => s.label.toLowerCase().includes("click") || s.label.toLowerCase().includes("type")) },
-    { label: "Finalize Result", done: steps.some(s => s.status === "done" && (s.label.toLowerCase().includes("finish") || s.label.toLowerCase().includes("done"))) }
-  ];
-
-  return (
-    <div className="bg-bg-elevated/40 border border-border-subtle rounded-lg p-3 mb-4 animate-slide-in">
-      <h3 className="text-[10px] font-bold text-text-secondary uppercase tracking-wider mb-2 flex items-center gap-2">
-        <svg className="w-3 h-3 text-accent" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-          <path strokeLinecap="round" strokeLinejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />
-        </svg>
-        Task: {currentGoal.slice(0, 40)}{currentGoal.length > 40 ? "..." : ""}
-      </h3>
-      <div className="grid grid-cols-2 gap-2">
-        {subGoals.map((sg, i) => (
-          <div key={i} className="flex items-center gap-2">
-            <div className={`w-3.5 h-3.5 rounded-full border ${sg.done ? "bg-success/20 border-success/40 text-success" : "border-border-strong text-text-muted"} flex items-center justify-center transition-colors duration-300`}>
-              {sg.done && (
-                <svg className="w-2.5 h-2.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={4}>
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                </svg>
-              )}
-            </div>
-            <span className={`text-[11px] truncate ${sg.done ? "text-text-primary" : "text-text-muted"}`}>{sg.label}</span>
-          </div>
-        ))}
-      </div>
     </div>
   );
 }
@@ -215,7 +178,7 @@ const EXAMPLE_TASKS = [
 
 export default function ChatPanel({
   messages, steps, onSendMessage, onClearChat, onExportLog, isConnected,
-  credentialRequest, onCredentialSubmit, currentUrl, currentGoal,
+  credentialRequest, onCredentialSubmit, currentUrl,
 }: ChatPanelProps) {
   const [input, setInput] = useState("");
   const endRef = useRef<HTMLDivElement>(null);
@@ -252,7 +215,7 @@ export default function ChatPanel({
                   <button
                     key={task}
                     onClick={() => { if (isConnected) onSendMessage(task); }}
-                    className="w-full text-left text-xs text-text-secondary bg-bg-elevated/50 hover:bg-bg-elevated border border-border-subtle hover:border-border-strong rounded-btn px-3 py-2.5 transition-colors duration-150"
+                    className="w-full text-left text-xs text-text-secondary bg-bg-surface hover:bg-bg-elevated border border-border-subtle hover:border-accent/50 rounded-lg px-4 py-3 transition-all duration-200"
                   >
                     {task}
                   </button>
@@ -262,21 +225,34 @@ export default function ChatPanel({
           </div>
         )}
 
-        {(messages.length > 0 || steps.length > 0) && currentGoal && (
-          <GoalChecklist steps={steps.length > 0 ? steps : (messages[messages.length - 1]?.steps || [])} currentGoal={currentGoal} />
-        )}
-
         <div className="space-y-4">
           {messages.map((msg, idx) => {
             // Add separator between user messages (= new tasks)
             const showSep = msg.role === "user" && idx > 0;
+            
+            // Check if this is an extracted data message
+            let isExtractedData = false;
+            let extractedContent = msg.content;
+            if (msg.role === "agent" && msg.content.includes("**Extracted Data:**")) {
+              isExtractedData = true;
+              extractedContent = msg.content.replace("**Extracted Data:**\n```json\n", "").replace("\n```", "");
+            }
+            
+            // Check if this is a macro plan message
+            let isPlan = false;
+            let planContent = msg.content;
+            if (msg.role === "agent" && msg.content.startsWith("**Plan:** ")) {
+              isPlan = true;
+              planContent = msg.content.replace("**Plan:** ", "");
+            }
+
             return (
               <div key={msg.id}>
                 {showSep && <div className="border-t border-border-subtle/50 my-5" />}
                 <div className="animate-slide-in">
                   {msg.role === "user" ? (
                     <div className="flex items-start gap-3">
-                      <div className="w-7 h-7 rounded-full bg-bg-elevated border border-border-subtle flex items-center justify-center flex-shrink-0 mt-0.5">
+                      <div className="w-7 h-7 rounded-full bg-bg-elevated border border-border-subtle flex items-center justify-center flex-shrink-0 mt-0.5 shadow-sm">
                         <svg className="w-3.5 h-3.5 text-text-muted" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                           <path strokeLinecap="round" strokeLinejoin="round" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
                         </svg>
@@ -284,13 +260,13 @@ export default function ChatPanel({
                       <p className="text-sm text-text-primary font-medium pt-1">{msg.content}</p>
                     </div>
                   ) : msg.role === "error" ? (
-                    <div className="ml-10 bg-error/5 border border-error/20 rounded-card px-3 py-2">
-                      <p className="text-xs text-error/80">{msg.content}</p>
+                    <div className="ml-10 bg-error/5 border border-error/20 rounded-lg px-3 py-2 animate-pulse">
+                      <p className="text-xs text-error/80 font-medium">{msg.content}</p>
                     </div>
                   ) : msg.role === "agent" ? (
                     <div className="flex items-start gap-3">
-                      <div className="w-7 h-7 rounded-full bg-accent/10 border border-accent/20 flex items-center justify-center flex-shrink-0 mt-0.5">
-                        <svg className="w-3.5 h-3.5 text-accent" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                      <div className="w-7 h-7 rounded-full bg-accent/10 border border-accent/20 flex items-center justify-center flex-shrink-0 mt-0.5 shadow-sm">
+                        <svg className="w-3.5 h-3.5 text-accent" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
                           <path strokeLinecap="round" strokeLinejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
                         </svg>
                       </div>
@@ -301,23 +277,42 @@ export default function ChatPanel({
                           </div>
                         )}
                         <div className="group relative">
-                      <p className="text-[10px] text-text-secondary whitespace-pre-wrap leading-relaxed pr-6">{msg.content}</p>
-                      <button onClick={() => { navigator.clipboard.writeText(msg.content); }}
-                        title="Copy" className="absolute top-0 right-0 opacity-0 group-hover:opacity-100 p-1 rounded text-text-muted hover:text-text-secondary transition-opacity">
-                        <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                          <path strokeLinecap="round" strokeLinejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
-                        </svg>
-                      </button>
-                    </div>
+                          {isExtractedData ? (
+                            <div className="mt-1">
+                              <div className="flex items-center gap-2 mb-2">
+                                <svg className="w-3.5 h-3.5 text-success" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                  <path strokeLinecap="round" strokeLinejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+                                </svg>
+                                <span className="text-[10px] font-bold uppercase tracking-wider text-success">Data Extracted</span>
+                              </div>
+                              <pre className="bg-bg text-text-secondary text-[11px] p-3 rounded-lg border border-border-subtle overflow-x-auto whitespace-pre-wrap font-mono shadow-inner">
+                                {extractedContent}
+                              </pre>
+                            </div>
+                          ) : isPlan ? (
+                            <div className="mt-1 px-3 py-2 bg-accent/5 border border-accent/20 rounded-lg">
+                              <p className="text-[11px] text-text-secondary leading-relaxed font-medium italic">{planContent}</p>
+                            </div>
+                          ) : (
+                            <p className="text-[11px] text-text-secondary whitespace-pre-wrap leading-relaxed pr-6">{msg.content}</p>
+                          )}
+                          <button onClick={() => { navigator.clipboard.writeText(msg.content); }}
+                            title="Copy" className="absolute top-0 right-0 opacity-0 group-hover:opacity-100 p-1.5 rounded-md bg-bg-surface border border-border-subtle text-text-muted hover:text-text-primary transition-all shadow-sm">
+                            <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                              <path strokeLinecap="round" strokeLinejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                            </svg>
+                          </button>
+                        </div>
                       </div>
                     </div>
                   ) : (
-                    <div className="ml-10 px-3 py-2 bg-warning/5 border border-warning/20 rounded-card">
+                    <div className="ml-10 px-3 py-2 bg-warning/5 border border-warning/20 rounded-lg">
                       <p className="text-xs text-warning">{msg.content}</p>
                     </div>
                   )}
                 </div>
               </div>
+
             );
           })}
 
