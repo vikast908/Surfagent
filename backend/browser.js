@@ -1,4 +1,6 @@
 import { chromium } from "playwright";
+import fs from "fs";
+import { SESSION_FILE } from "./config.js";
 
 // Blockers that require user intervention — auto-takeover
 const USER_BLOCKERS = {
@@ -96,10 +98,17 @@ export class BrowserManager {
     const args = ["--no-sandbox", "--disable-setuid-sandbox", "--disable-blink-features=AutomationControlled", "--start-maximized"];
 
     this.browser = await chromium.launch({ headless: false, args });
-    this.context = await this.browser.newContext({
+    
+    const contextOptions = {
       viewport: null, // Let it use the full window size
       userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-    });
+    };
+    
+    if (fs.existsSync(SESSION_FILE)) {
+      contextOptions.storageState = SESSION_FILE;
+    }
+
+    this.context = await this.browser.newContext(contextOptions);
     
     await this.context.addInitScript(() => {
       Object.defineProperty(navigator, "webdriver", { get: () => false });
@@ -117,6 +126,19 @@ export class BrowserManager {
     this._crashed = false;
     this._newPages = [];
     this._attachCrashListener();
+    
+    // Auto-save session state periodically
+    this._sessionSaveInterval = setInterval(() => this.saveSessionState(), 60000);
+  }
+
+  async saveSessionState() {
+    if (this.context) {
+      try {
+        await this.context.storageState({ path: SESSION_FILE });
+      } catch (err) {
+        console.warn("[Browser] Failed to save session state:", err.message);
+      }
+    }
   }
 
   async launch() {
@@ -170,7 +192,22 @@ export class BrowserManager {
     try {
       // JPEG is 3-5x smaller than PNG, much faster to encode and transmit
       const buffer = await this.page.screenshot({ type: "jpeg", quality: 70 });
-      return buffer.toString("base64");
+      
+      const pages = this.context?.pages() || [];
+      const tabs = [];
+      let activeIndex = 0;
+      
+      for (let i = 0; i < pages.length; i++) {
+        const p = pages[i];
+        if (p === this.page) activeIndex = i;
+        try {
+          tabs.push({ title: await p.title().catch(() => "Unknown"), url: p.url() });
+        } catch {
+          tabs.push({ title: "Closed", url: "" });
+        }
+      }
+
+      return { image: buffer.toString("base64"), tabs, activeIndex, elements: this.interactiveElements || [] };
     } catch {
       return null;
     }
@@ -187,8 +224,8 @@ export class BrowserManager {
   startStreaming(callback, intervalMs = 500) {
     this.stopStreaming();
     this.screenshotInterval = setInterval(async () => {
-      const image = await this.getScreenshot();
-      if (image) callback({ image, url: this.getUrl() });
+      const data = await this.getScreenshot();
+      if (data && data.image) callback({ image: data.image, url: this.getUrl(), tabs: data.tabs, activeTabIndex: data.activeIndex });
     }, intervalMs);
   }
 
@@ -1047,7 +1084,7 @@ export class BrowserManager {
   async getPageContent() {
     if (!this.page) return "";
     try {
-      const content = await this.page.evaluate(() => {
+      const contentObj = await this.page.evaluate(() => {
         function isVis(el) {
           if (!el) return false;
           const s = window.getComputedStyle(el);
@@ -1062,6 +1099,7 @@ export class BrowserManager {
 
         const onscreen = [];
         const offscreen = [];
+        const bboxes = [];
         const seen = new Set(); // Dedup
 
         document.querySelectorAll(
@@ -1101,8 +1139,15 @@ export class BrowserManager {
           if (seen.has(desc)) return;
           seen.add(desc);
 
-          if (isOff) offscreen.push(desc);
-          else onscreen.push(desc);
+          if (isOff) {
+            offscreen.push(desc);
+          } else {
+            onscreen.push(desc);
+            bboxes.push({
+              text: desc,
+              bbox: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
+            });
+          }
         });
 
         // Select options — compressed
@@ -1156,21 +1201,27 @@ export class BrowserManager {
 
         const step = bodyText.match(/step\s+(\d+)\s+of\s+(\d+)/i);
 
-        return JSON.stringify({
-          t: title, u: url, pt, h,
-          el: onscreen.slice(0, 80),
-          off: offscreen.slice(0, 20),
-          sel: sels,
-          vis: vis.slice(0, 200),
-          fl,
-          err: errs.slice(0, 3),
-          auth, pay,
-          step: step ? [+step[1], +step[2]] : null,
-          scroll: Math.round(window.scrollY),
-          ph: document.body.scrollHeight,
-          vh: window.innerHeight,
-        });
+        return {
+          payload: JSON.stringify({
+            t: title, u: url, pt, h,
+            el: onscreen.slice(0, 80),
+            off: offscreen.slice(0, 20),
+            sel: sels,
+            vis: vis.slice(0, 200),
+            fl,
+            err: errs.slice(0, 3),
+            auth, pay,
+            step: step ? [+step[1], +step[2]] : null,
+            scroll: Math.round(window.scrollY),
+            ph: document.body.scrollHeight,
+            vh: window.innerHeight,
+          }),
+          bboxes: bboxes.slice(0, 80)
+        };
       });
+      
+      this.interactiveElements = contentObj.bboxes;
+      const content = contentObj.payload;
 
       // Enrich with Playwright APIs (outside evaluate)
       const parsed = JSON.parse(content);
@@ -1207,6 +1258,8 @@ export class BrowserManager {
 
   async close() {
     this.stopStreaming();
+    if (this._sessionSaveInterval) clearInterval(this._sessionSaveInterval);
+    await this.saveSessionState();
     if (this.browser) {
       await this.browser.close();
       this.browser = null;

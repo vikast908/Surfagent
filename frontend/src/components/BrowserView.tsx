@@ -1,10 +1,14 @@
 "use client";
 
 import { useRef, useState, useCallback, useEffect } from "react";
+import type { InteractiveElement } from "@/context/AgentContext";
 
 interface BrowserViewProps {
   screenshot: string | null;
   currentUrl: string;
+  tabs: { title: string; url: string }[];
+  activeTabIndex: number;
+  elements: InteractiveElement[];
   isConnected: boolean;
   connectionState: string;
   currentAction: string;
@@ -17,6 +21,7 @@ interface BrowserViewProps {
   onToggleManual: () => void;
   onHandBack: () => void;
   onNavigate: (url: string) => void;
+  onSwitchTab: (index: number) => void;
   onPause: () => void;
   onResume: () => void;
   onStop: () => void;
@@ -29,9 +34,9 @@ function ClickRipple({ x, y }: { x: number; y: number }) {
 }
 
 export default function BrowserView({
-  screenshot, currentUrl, isConnected, connectionState, currentAction, agentStatus,
+  screenshot, currentUrl, tabs, activeTabIndex, elements, isConnected, connectionState, currentAction, agentStatus,
   isManualMode, onBrowserClick, onBrowserScroll, onBrowserType, onBrowserKeyPress,
-  onToggleManual, onHandBack, onNavigate, onPause, onResume, onStop, onRestartBrowser,
+  onToggleManual, onHandBack, onNavigate, onSwitchTab, onPause, onResume, onStop, onRestartBrowser,
 }: BrowserViewProps) {
   const imgRef = useRef<HTMLImageElement>(null);
   const [typingText, setTypingText] = useState("");
@@ -39,18 +44,38 @@ export default function BrowserView({
   const [ripples, setRipples] = useState<{ id: string; x: number; y: number }[]>([]);
   const [urlInput, setUrlInput] = useState("");
   const [editingUrl, setEditingUrl] = useState(false);
+  const [imgBounds, setImgBounds] = useState({ scale: 1, offsetX: 0, offsetY: 0, ready: false });
 
-  const handleScreenClick = useCallback(
-    (e: React.MouseEvent<HTMLImageElement>) => {
-      if (!isManualMode || !imgRef.current) return;
+  // Update image bounds on resize or screenshot change
+  useEffect(() => {
+    const updateBounds = () => {
+      if (!imgRef.current) return;
       const img = imgRef.current;
       const rect = img.getBoundingClientRect();
       const natW = img.naturalWidth || 1280, natH = img.naturalHeight || 800;
+      if (natW === 0 || rect.width === 0) return;
       const scale = Math.min(rect.width / natW, rect.height / natH);
       const rW = natW * scale, rH = natH * scale;
-      const oX = (rect.width - rW) / 2, oY = (rect.height - rH) / 2;
-      const x = (e.clientX - rect.left - oX) / scale;
-      const y = (e.clientY - rect.top - oY) / scale;
+      const offsetX = (rect.width - rW) / 2;
+      const offsetY = (rect.height - rH) / 2;
+      setImgBounds({ scale, offsetX, offsetY, ready: true });
+    };
+    updateBounds();
+    window.addEventListener("resize", updateBounds);
+    return () => window.removeEventListener("resize", updateBounds);
+  }, [screenshot]);
+
+  const handleScreenClick = useCallback(
+    (e: React.MouseEvent<HTMLImageElement | HTMLDivElement>) => {
+      if (!isManualMode || !imgRef.current) return;
+      const img = imgRef.current;
+      const rect = img.getBoundingClientRect();
+      const { scale, offsetX, offsetY } = imgBounds;
+      const natW = img.naturalWidth || 1280, natH = img.naturalHeight || 800;
+      
+      const x = (e.clientX - rect.left - offsetX) / scale;
+      const y = (e.clientY - rect.top - offsetY) / scale;
+      
       if (x >= 0 && x <= natW && y >= 0 && y <= natH) {
         onBrowserClick(Math.round(x), Math.round(y));
         // Ripple at click position relative to the container
@@ -61,7 +86,7 @@ export default function BrowserView({
         setTimeout(() => setRipples((prev) => prev.filter((r) => r.id !== id)), 500);
       }
     },
-    [isManualMode, onBrowserClick]
+    [isManualMode, onBrowserClick, imgBounds]
   );
 
   useEffect(() => {
@@ -124,6 +149,27 @@ export default function BrowserView({
         </button>
       </div>
 
+      {/* Tab bar */}
+      {tabs && tabs.length > 0 && (
+        <div className="flex items-center px-2 pt-2 bg-[#111827] border-b border-[#374151] overflow-x-auto no-scrollbar gap-1">
+          {tabs.map((tab, idx) => (
+            <div
+              key={idx}
+              onClick={() => onSwitchTab(idx)}
+              className={`flex items-center max-w-[150px] min-w-[80px] px-3 py-1.5 rounded-t-lg border border-b-0 cursor-pointer transition-colors ${
+                idx === activeTabIndex
+                  ? "bg-bg text-text-primary border-border-strong border-b-transparent z-10"
+                  : "bg-bg-elevated/50 text-text-muted border-border-subtle hover:bg-bg-elevated"
+              }`}
+              style={{ marginBottom: idx === activeTabIndex ? -1 : 0 }}
+            >
+              <div className={`w-2 h-2 rounded-full mr-2 flex-shrink-0 ${idx === activeTabIndex ? "bg-accent" : "bg-border-strong"}`} />
+              <span className="text-[10px] truncate" title={tab.title}>{tab.title || "New Tab"}</span>
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* URL bar — separate row */}
       <div className="flex items-center px-3 py-1 bg-bg border-b border-border-subtle">
         {editingUrl ? (
@@ -167,8 +213,32 @@ export default function BrowserView({
         tabIndex={isManualMode ? 0 : undefined} onWheel={handleWheel}>
         {screenshot ? (
           <>
-            <img ref={imgRef} src={`data:image/jpeg;base64,${screenshot}`} alt="Browser view"
+            <img ref={imgRef} src={`data:image/jpeg;base64,${screenshot}`} alt="Browser view" onLoad={() => setImgBounds(b => ({ ...b, ready: true }))}
               className="w-full h-full object-contain" onClick={handleScreenClick} draggable={false} />
+            
+            {/* Interactive DOM Overlay */}
+            {isManualMode && imgBounds.ready && elements && elements.length > 0 && (
+              <div className="absolute inset-0 pointer-events-none">
+                {elements.map((el, i) => {
+                  if (!el.bbox || el.bbox.width === 0) return null;
+                  return (
+                    <div
+                      key={i}
+                      onClick={(e) => { e.stopPropagation(); handleScreenClick(e as unknown as React.MouseEvent<HTMLImageElement | HTMLDivElement>); }}
+                      className="absolute border border-transparent hover:border-accent hover:bg-accent/10 cursor-pointer pointer-events-auto transition-colors z-10"
+                      style={{
+                        left: el.bbox.x * imgBounds.scale + imgBounds.offsetX,
+                        top: el.bbox.y * imgBounds.scale + imgBounds.offsetY,
+                        width: el.bbox.width * imgBounds.scale,
+                        height: el.bbox.height * imgBounds.scale,
+                      }}
+                      title={el.text}
+                    />
+                  );
+                })}
+              </div>
+            )}
+
             {ripples.map((r) => <ClickRipple key={r.id} x={r.x} y={r.y} />)}
             
             {/* Error pulse overlay */}

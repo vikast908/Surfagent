@@ -6,17 +6,37 @@ import { useWebSocket } from "@/hooks/useWebSocket";
 
 export type AgentStatus = "idle" | "running" | "paused" | "error" | "completed" | "takeover";
 
+export interface TabInfo {
+  title: string;
+  url: string;
+}
+
+export interface Macro {
+  id: string;
+  title: string;
+  prompt: string;
+}
+
+export interface InteractiveElement {
+  text: string;
+  bbox: { x: number; y: number; width: number; height: number; };
+}
+
 interface AgentContextType {
   messages: ChatMessage[];
   steps: StepEntry[];
   screenshot: string | null;
   currentUrl: string;
+  tabs: TabInfo[];
+  activeTabIndex: number;
+  elements: InteractiveElement[];
   currentAction: string;
   agentStatus: AgentStatus;
   isManualMode: boolean;
   currentGoal: string;
   credentialRequest: { fields: string[] } | null;
   savedCredentials: SavedCredential[];
+  macros: Macro[];
   isConnected: boolean;
   connectionState: string;
   toast: string | null;
@@ -34,10 +54,13 @@ interface AgentContextType {
   handleBrowserType: (text: string) => void;
   handleBrowserKeyPress: (key: string) => void;
   handleNavigate: (url: string) => void;
+  handleSwitchTab: (index: number) => void;
   handleRestartBrowser: () => void;
   handleExportLog: () => void;
   handleVaultSave: (domain: string, user: string, pass: string, editingId: string | null) => void;
   handleVaultDelete: (id: string) => void;
+  handleMacroSave: (title: string, prompt: string) => void;
+  handleMacroDelete: (id: string) => void;
   setCredentialRequest: (req: { fields: string[] } | null) => void;
   setCurrentGoal: (goal: string) => void;
   send: (type: string, payload?: Record<string, unknown>) => void;
@@ -83,12 +106,16 @@ export function AgentProvider({ children }: { children: ReactNode }) {
   const stepsRef = useRef<StepEntry[]>([]);
   const [screenshot, setScreenshot] = useState<string | null>(null);
   const [currentUrl, setCurrentUrl] = useState("");
+  const [tabs, setTabs] = useState<TabInfo[]>([]);
+  const [activeTabIndex, setActiveTabIndex] = useState(0);
+  const [elements, setElements] = useState<InteractiveElement[]>([]);
   const [currentAction, setCurrentAction] = useState("");
   const [agentStatus, setAgentStatus] = useState<AgentStatus>("idle");
   const [isManualMode, setIsManualMode] = useState(false);
   const [currentGoal, setCurrentGoal] = useState("");
   const [credentialRequest, setCredentialRequest] = useState<{ fields: string[] } | null>(null);
   const [savedCredentials, setSavedCredentials] = useState<SavedCredential[]>([]);
+  const [macros, setMacros] = useState<Macro[]>([]);
   const [toast, setToast] = useState<string | null>(null);
   const prevConnectionRef = useRef<string>("connecting");
 
@@ -116,6 +143,9 @@ export function AgentProvider({ children }: { children: ReactNode }) {
     on("screenshot", (data: Record<string, unknown>) => { 
       setScreenshot(data.image as string); 
       setCurrentUrl(data.url as string); 
+      if (data.tabs) setTabs(data.tabs as TabInfo[]);
+      if (typeof data.activeTabIndex === "number") setActiveTabIndex(data.activeTabIndex);
+      if (data.elements) setElements(data.elements as InteractiveElement[]);
     });
     on("agent_message", (data: Record<string, unknown>) => {
       const currentSteps = stepsRef.current;
@@ -185,10 +215,16 @@ export function AgentProvider({ children }: { children: ReactNode }) {
     on("vault_list", (data: Record<string, unknown>) => {
       setSavedCredentials((data.credentials as SavedCredential[]) || []);
     });
+    on("macros_list", (data: Record<string, unknown>) => {
+      setMacros((data.macros as Macro[]) || []);
+    });
   }, [on, addAgentMessage, addErrorMessage]);
 
   useEffect(() => {
-    if (isConnected) send("vault_list", {});
+    if (isConnected) {
+      send("vault_list", {});
+      send("macros_list", {});
+    }
   }, [isConnected, send]);
 
   const handleSendMessage = useCallback((content: string) => {
@@ -218,6 +254,10 @@ export function AgentProvider({ children }: { children: ReactNode }) {
   const handleBrowserType = useCallback((text: string) => send("browser_action", { action: "type", text }), [send]);
   const handleBrowserKeyPress = useCallback((key: string) => send("browser_action", { action: "press", key }), [send]);
   const handleNavigate = useCallback((url: string) => send("browser_action", { action: "navigate", url }), [send]);
+  const handleSwitchTab = useCallback((index: number) => {
+    send("browser_action", { action: "switch_tab", index });
+  }, [send]);
+
   const handleRestartBrowser = useCallback(() => { send("control", { action: "restart_browser" }); setAgentStatus("idle"); setScreenshot(null); setCurrentUrl(""); setCurrentAction(""); setSteps([]); setIsManualMode(false); setCurrentGoal(""); setCredentialRequest(null); }, [send]);
 
   const handleExportLog = useCallback(() => {
@@ -237,6 +277,14 @@ export function AgentProvider({ children }: { children: ReactNode }) {
     send("vault_delete", { id });
   }, [send]);
 
+  const handleMacroSave = useCallback((title: string, prompt: string) => {
+    send("macro_save", { title, prompt });
+  }, [send]);
+
+  const handleMacroDelete = useCallback((id: string) => {
+    send("macro_delete", { id });
+  }, [send]);
+
   // Escape to hand back
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -249,12 +297,13 @@ export function AgentProvider({ children }: { children: ReactNode }) {
   }, [isManualMode, handleHandBack]);
 
   const value = {
-    messages, steps, screenshot, currentUrl, currentAction, agentStatus, isManualMode, currentGoal,
-    credentialRequest, savedCredentials, isConnected, connectionState, toast, setToast,
+    messages, steps, screenshot, currentUrl, tabs, activeTabIndex, elements, currentAction, agentStatus, isManualMode, currentGoal,
+    credentialRequest, savedCredentials, macros, isConnected, connectionState, toast, setToast,
     handleSendMessage, handleCredentialSubmit, handleClearChat, handlePause, handleResume,
     handleStop, handleToggleManual, handleHandBack, handleBrowserClick, handleBrowserScroll,
-    handleBrowserType, handleBrowserKeyPress, handleNavigate, handleRestartBrowser,
-    handleExportLog, handleVaultSave, handleVaultDelete, setCredentialRequest, setCurrentGoal, send
+    handleBrowserType, handleBrowserKeyPress, handleNavigate, handleSwitchTab, handleRestartBrowser,
+    handleExportLog, handleVaultSave, handleVaultDelete, handleMacroSave, handleMacroDelete, 
+    setCredentialRequest, setCurrentGoal, send
   };
 
   return <AgentContext.Provider value={value}>{children}</AgentContext.Provider>;
