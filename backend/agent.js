@@ -1,32 +1,95 @@
 import Anthropic from "@anthropic-ai/sdk";
 import OpenAI from "openai";
+import { encoding_for_model } from "js-tiktoken";
+
+const BROWSER_TOOLS = [
+  {
+    name: "execute_browser_actions",
+    description: "Execute 1-3 browser actions sequentially. Use this to navigate, click, type, etc.",
+    input_schema: {
+      type: "object",
+      properties: {
+        actions: {
+          type: "array",
+          minItems: 1,
+          maxItems: 3,
+          items: {
+            type: "object",
+            properties: {
+              type: {
+                type: "string",
+                enum: [
+                  "goto", "click", "type", "press", "scroll", "wait", "dismiss_overlay",
+                  "hover", "type_slowly", "select_option", "wait_for_network", "switch_tab",
+                  "check_validation", "set_viewport", "done", "captcha_detected", "needs_user"
+                ]
+              },
+              params: {
+                type: "object",
+                properties: {
+                  url: { type: "string" },
+                  text: { type: "string" },
+                  selector: { type: "string" },
+                  label: { type: "string" },
+                  placeholder: { type: "string" },
+                  key: { type: "string" },
+                  direction: { type: "string", enum: ["up", "down"] },
+                  amount: { type: "number" },
+                  ms: { type: "number" },
+                  timeout: { type: "number" },
+                  tab: { type: "string", enum: ["new", "main", "close"] },
+                  index: { type: "number" },
+                  width: { type: "number" },
+                  height: { type: "number" },
+                  summary: { type: "string" },
+                  reason: { type: "string" }
+                }
+              }
+            },
+            required: ["type"]
+          }
+        }
+      },
+      required: ["actions"]
+    }
+  }
+];
+
+const OPENAI_TOOLS = BROWSER_TOOLS.map(t => ({
+  type: "function",
+  function: {
+    name: t.name,
+    description: t.description,
+    parameters: t.input_schema
+  }
+}));
 
 const SYSTEM_PROMPT = `You are an expert browser automation agent. You understand HOW WEBSITES WORK — their structure, patterns, and feedback loops — so you can operate on ANY site.
 
-## Actions (return JSON array only)
+## Actions
 
 BASIC:
-1. goto — { "type": "goto", "params": { "url": "https://..." } }
-2. click — { "type": "click", "params": { "text": "Button Text" } } or { "params": { "selector": "css" } }
-3. type — { "type": "type", "params": { "placeholder": "Search...", "text": "value" } }
-4. press — { "type": "press", "params": { "key": "Enter" } }
-5. scroll — { "type": "scroll", "params": { "direction": "down", "amount": 500 } }
-6. wait — { "type": "wait", "params": { "ms": 1500 } }
-7. dismiss_overlay — { "type": "dismiss_overlay", "params": {} }
+1. goto — navigate to a URL
+2. click — click a button/link (prefer text or aria-label)
+3. type — type text into a field
+4. press — press a key (Enter, Tab, etc.)
+5. scroll — scroll up/down
+6. wait — wait for fixed time
+7. dismiss_overlay — remove modal/popups
 
 ADVANCED:
-8. hover — { "type": "hover", "params": { "text": "Menu Item" } } — reveal hover menus/tooltips
-9. type_slowly — { "type": "type_slowly", "params": { "placeholder": "Search...", "text": "query", "waitAfter": 1500 } } — typeahead/autocomplete fields
-10. select_option — { "type": "select_option", "params": { "selector": "select[name='country']", "text": "India" } } — dropdowns (native or custom)
-11. wait_for_network — { "type": "wait_for_network", "params": { "timeout": 5000 } } — smart wait for async loads
-12. switch_tab — { "type": "switch_tab", "params": { "tab": "new" } } — handle new tabs (new/main/close)
-13. check_validation — { "type": "check_validation", "params": {} } — check for form validation errors
-14. set_viewport — { "type": "set_viewport", "params": { "width": 375, "height": 812 } } — switch to mobile layout
+8. hover — reveal hover menus
+9. type_slowly — for typeahead/autocomplete
+10. select_option — for dropdowns
+11. wait_for_network — smart wait
+12. switch_tab — manage tabs
+13. check_validation — form errors
+14. set_viewport — mobile/desktop
 
 TERMINAL:
-15. done — { "type": "done", "params": { "summary": "..." } }
-16. captcha_detected — { "type": "captcha_detected", "params": { "reason": "..." } }
-17. needs_user — { "type": "needs_user", "params": { "reason": "..." } }
+15. done — task complete
+16. captcha_detected — user must solve
+17. needs_user — general user help
 
 ## CRITICAL RULES
 
@@ -247,6 +310,11 @@ export class Agent {
       this.client = new Anthropic({ apiKey });
       this.model = model || "claude-sonnet-4-20250514";
     }
+    try {
+      this._tokenizer = encoding_for_model(this.model.includes("claude") ? "gpt-4o" : this.model);
+    } catch {
+      this._tokenizer = encoding_for_model("gpt-4o");
+    }
     this.conversationHistory = [];
     this.paused = false;
     this.stopped = false;
@@ -315,7 +383,12 @@ export class Agent {
   // It tracks: pages visited, actions performed, outcomes, current progress.
 
   _estimateTokens(text) {
-    return Math.ceil((text || "").length / 3.5); // ~3.5 chars per token is more accurate than 4
+    if (!text) return 0;
+    try {
+      return this._tokenizer.encode(text).length;
+    } catch {
+      return Math.ceil(text.length / 3.5);
+    }
   }
 
   _totalConversationTokens() {
@@ -503,29 +576,45 @@ export class Agent {
     this.conversationHistory.push({ role: "assistant", content: text });
 
     try {
-      const jsonMatch = text.match(/\[[\s\S]*\]/);
-      if (!jsonMatch) throw new Error("No JSON array found");
-      return JSON.parse(jsonMatch[0]);
+      return JSON.parse(text);
     } catch (err) {
-      console.error("[Agent] Failed to parse:", text);
-      throw new Error(`Unparseable response: ${err.message}`);
+      console.error("[Agent] Failed to parse tool response:", text);
+      throw new Error(`Tool output validation failed: ${err.message}`);
     }
   }
 
   async _callAnthropic() {
     const response = await this.client.messages.create({
-      model: this.model, max_tokens: 2048,
-      system: SYSTEM_PROMPT, messages: this.conversationHistory,
+      model: this.model, 
+      max_tokens: 2048,
+      system: SYSTEM_PROMPT, 
+      messages: this.conversationHistory,
+      tools: BROWSER_TOOLS,
+      tool_choice: { type: "tool", name: "execute_browser_actions" }
     });
-    return response.content[0]?.text || "[]";
+    
+    const toolCall = response.content.find(c => c.type === "tool_use");
+    if (toolCall) {
+      return JSON.stringify(toolCall.input.actions);
+    }
+    return "[]";
   }
 
   async _callOpenAI() {
     const response = await this.client.chat.completions.create({
-      model: this.model, max_tokens: 2048,
+      model: this.model, 
+      max_tokens: 2048,
       messages: [{ role: "system", content: SYSTEM_PROMPT }, ...this.conversationHistory],
+      tools: OPENAI_TOOLS,
+      tool_choice: { type: "function", function: { name: "execute_browser_actions" } }
     });
-    return response.choices[0]?.message?.content || "[]";
+    
+    const toolCall = response.choices[0]?.message?.tool_calls?.[0];
+    if (toolCall) {
+      const args = JSON.parse(toolCall.function.arguments);
+      return JSON.stringify(args.actions);
+    }
+    return "[]";
   }
 
   // ─── Agent loop ────────────────────────────────────────────────────

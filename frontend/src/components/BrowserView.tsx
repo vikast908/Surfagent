@@ -170,6 +170,17 @@ export default function BrowserView({
             <img ref={imgRef} src={`data:image/jpeg;base64,${screenshot}`} alt="Browser view"
               className="w-full h-full object-contain" onClick={handleScreenClick} draggable={false} />
             {ripples.map((r) => <ClickRipple key={r.id} x={r.x} y={r.y} />)}
+            
+            {/* Error pulse overlay */}
+            {agentStatus === "error" && (
+              <div className="absolute inset-0 bg-error/5 animate-pulse flex items-center justify-center pointer-events-none">
+                <div className="bg-error/10 p-4 rounded-full border border-error/20 scale-150">
+                  <svg className="w-12 h-12 text-error/40" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+                  </svg>
+                </div>
+              </div>
+            )}
           </>
         ) : (
           <div className="flex items-center justify-center h-full">

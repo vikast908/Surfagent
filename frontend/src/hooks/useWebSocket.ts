@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, useCallback } from "react";
 
-type MessageHandler = (data: any) => void;
+type MessageHandler = (data: Record<string, unknown>) => void;
 type ConnectionState = "connecting" | "connected" | "reconnecting" | "disconnected";
 
 export function useWebSocket(url: string) {
@@ -17,7 +17,9 @@ export function useWebSocket(url: string) {
   const connect = useCallback(() => {
     if (wsRef.current?.readyState === WebSocket.OPEN) return;
 
-    const ws = new WebSocket(url);
+    const token = process.env.NEXT_PUBLIC_WS_AUTH_TOKEN || "surfagent_dev_token_2026";
+    const authenticatedUrl = `${url}${url.includes("?") ? "&" : "?"}token=${token}`;
+    const ws = new WebSocket(authenticatedUrl);
 
     ws.onopen = () => {
       setConnectionState("connected");
@@ -33,9 +35,9 @@ export function useWebSocket(url: string) {
 
     ws.onmessage = (event) => {
       try {
-        const data = JSON.parse(event.data);
+        const data = JSON.parse(event.data) as Record<string, unknown>;
         if (data.type === "pong") return; // Heartbeat response, ignore
-        const handler = handlersRef.current.get(data.type);
+        const handler = handlersRef.current.get(data.type as string);
         if (handler) handler(data);
       } catch { /* ignore parse errors */ }
     };
@@ -65,7 +67,7 @@ export function useWebSocket(url: string) {
     };
   }, [connect]);
 
-  const send = useCallback((type: string, payload?: any) => {
+  const send = useCallback((type: string, payload?: Record<string, unknown>) => {
     if (wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type, ...payload }));
     }

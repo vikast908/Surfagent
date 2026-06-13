@@ -32,14 +32,10 @@ interface ChatPanelProps {
   onClearChat: () => void;
   onExportLog: () => void;
   isConnected: boolean;
-  isRunning: boolean;
-  agentStatus: string;
   credentialRequest: { fields: string[] } | null;
   onCredentialSubmit: (creds: Record<string, string>) => void;
-  savedCredentials: SavedCredential[];
-  onDeleteCredential: (id: string) => void;
-  onManageSavedCredentials: () => void;
   currentUrl: string;
+  currentGoal: string;
 }
 
 const StepItem = memo(function StepItem({ step }: { step: StepEntry }) {
@@ -98,6 +94,42 @@ function StepGroup({ steps }: { steps: StepEntry[] }) {
   );
 }
 
+function GoalChecklist({ steps, currentGoal }: { steps: StepEntry[]; currentGoal: string }) {
+  // Heuristic-based goal splitting for the checklist
+  // In a real app, the LLM would provide these sub-goals
+  const subGoals = [
+    { label: "Initialize Task", done: steps.length > 0 },
+    { label: "Navigate & Search", done: steps.some(s => s.label.toLowerCase().includes("navigat") || s.label.toLowerCase().includes("search")) },
+    { label: "Interact with Content", done: steps.some(s => s.label.toLowerCase().includes("click") || s.label.toLowerCase().includes("type")) },
+    { label: "Finalize Result", done: steps.some(s => s.status === "done" && (s.label.toLowerCase().includes("finish") || s.label.toLowerCase().includes("done"))) }
+  ];
+
+  return (
+    <div className="bg-bg-elevated/40 border border-border-subtle rounded-lg p-3 mb-4 animate-slide-in">
+      <h3 className="text-[10px] font-bold text-text-secondary uppercase tracking-wider mb-2 flex items-center gap-2">
+        <svg className="w-3 h-3 text-accent" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+          <path strokeLinecap="round" strokeLinejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />
+        </svg>
+        Task: {currentGoal.slice(0, 40)}{currentGoal.length > 40 ? "..." : ""}
+      </h3>
+      <div className="grid grid-cols-2 gap-2">
+        {subGoals.map((sg, i) => (
+          <div key={i} className="flex items-center gap-2">
+            <div className={`w-3.5 h-3.5 rounded-full border ${sg.done ? "bg-success/20 border-success/40 text-success" : "border-border-strong text-text-muted"} flex items-center justify-center transition-colors duration-300`}>
+              {sg.done && (
+                <svg className="w-2.5 h-2.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={4}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+                </svg>
+              )}
+            </div>
+            <span className={`text-[11px] truncate ${sg.done ? "text-text-primary" : "text-text-muted"}`}>{sg.label}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function CredentialForm({ fields, onSubmit, currentUrl }: { fields: string[]; onSubmit: (creds: Record<string, string>) => void; currentUrl?: string }) {
   const [values, setValues] = useState<Record<string, string>>(() => {
     const init: Record<string, string> = {};
@@ -112,13 +144,13 @@ function CredentialForm({ fields, onSubmit, currentUrl }: { fields: string[]; on
     // Attach save flag and domain
     let domain = "";
     try { domain = new URL(currentUrl || "").hostname.replace("www.", ""); } catch { /* ignore */ }
-    const payload: any = { ...values };
+    const payload: Record<string, string | boolean> = { ...values };
     if (saveToVault && domain) {
       payload._save = true;
       payload._domain = domain;
       payload._label = domain;
     }
-    onSubmit(payload);
+    onSubmit(payload as unknown as Record<string, string>);
   };
 
   const fieldLabel = (f: string) => {
@@ -182,8 +214,8 @@ const EXAMPLE_TASKS = [
 ];
 
 export default function ChatPanel({
-  messages, steps, onSendMessage, onClearChat, onExportLog, isConnected, isRunning, agentStatus,
-  credentialRequest, onCredentialSubmit, savedCredentials, onDeleteCredential, onManageSavedCredentials, currentUrl,
+  messages, steps, onSendMessage, onClearChat, onExportLog, isConnected,
+  credentialRequest, onCredentialSubmit, currentUrl, currentGoal,
 }: ChatPanelProps) {
   const [input, setInput] = useState("");
   const endRef = useRef<HTMLDivElement>(null);
@@ -228,6 +260,10 @@ export default function ChatPanel({
               </div>
             </div>
           </div>
+        )}
+
+        {(messages.length > 0 || steps.length > 0) && currentGoal && (
+          <GoalChecklist steps={steps.length > 0 ? steps : (messages[messages.length - 1]?.steps || [])} currentGoal={currentGoal} />
         )}
 
         <div className="space-y-4">

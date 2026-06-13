@@ -1,11 +1,30 @@
 {
   "name": "surfagent",
-  "version": "0.1.0",
-  "private": true,
+  "version": "1.0.0",
+  "description": "AI Browser Agent that understands how websites work.",
+  "type": "module",
+  "bin": {
+    "surfagent": "cli.js"
+  },
   "scripts": {
     "install:all": "cd frontend && npm install && cd ../backend && npm install",
     "dev:frontend": "cd frontend && npm run dev",
     "dev:backend": "cd backend && npm run dev",
-    "dev": "echo \"Run 'npm run dev:backend' and 'npm run dev:frontend' in separate terminals\""
-  }
+    "start": "node cli.js",
+    "postinstall": "cd backend && npx playwright install chromium"
+  },
+  "dependencies": {
+    "open": "^10.1.0"
+  },
+  "keywords": [
+    "ai",
+    "browser",
+    "agent",
+    "automation",
+    "playwright",
+    "anthropic",
+    "openai"
+  ],
+  "author": "Vikas",
+  "license": "MIT"
 }

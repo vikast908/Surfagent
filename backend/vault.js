@@ -1,10 +1,7 @@
 import crypto from "crypto";
 import fs from "fs";
-import path from "path";
-import { fileURLToPath } from "url";
+import { VAULT_FILE } from "./config.js";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const VAULT_FILE = path.join(__dirname, "vault.enc");
 const ALGORITHM = "aes-256-gcm";
 
 // Derive encryption key from secret

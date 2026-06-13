@@ -1,43 +1,9 @@
 "use client";
 
 import { useState, useEffect, useCallback, useRef } from "react";
-import ChatPanel, { ChatMessage, StepEntry, SavedCredential } from "@/components/ChatPanel";
+import ChatPanel from "@/components/ChatPanel";
 import BrowserView from "@/components/BrowserView";
-import { useWebSocket } from "@/hooks/useWebSocket";
-
-type AgentStatus = "idle" | "running" | "paused" | "error" | "completed" | "takeover";
-
-function genId() { return Math.random().toString(36).slice(2, 10); }
-
-// Persist messages to localStorage
-function loadMessages(): ChatMessage[] {
-  if (typeof window === "undefined") return [];
-  try {
-    const raw = localStorage.getItem("surfagent_messages");
-    if (!raw) return [];
-    return JSON.parse(raw).map((m: any) => ({ ...m, timestamp: new Date(m.timestamp) }));
-  } catch { return []; }
-}
-function saveMessages(msgs: ChatMessage[]) {
-  try { localStorage.setItem("surfagent_messages", JSON.stringify(msgs.slice(-100))); } catch { /* ignore */ }
-}
-
-// Play a subtle notification sound
-function playNotificationSound() {
-  try {
-    const ctx = new AudioContext();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.frequency.value = 800;
-    osc.type = "sine";
-    gain.gain.value = 0.08;
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.3);
-    osc.start(ctx.currentTime);
-    osc.stop(ctx.currentTime + 0.3);
-  } catch { /* ignore if AudioContext unavailable */ }
-}
+import { useAgent } from "@/context/AgentContext";
 
 // Toast notification component
 function Toast({ message, onDone }: { message: string; onDone: () => void }) {
@@ -55,17 +21,15 @@ function Toast({ message, onDone }: { message: string; onDone: () => void }) {
 }
 
 export default function Home() {
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [steps, setSteps] = useState<StepEntry[]>([]);
-  const stepsRef = useRef<StepEntry[]>([]);
-  const [screenshot, setScreenshot] = useState<string | null>(null);
-  const [currentUrl, setCurrentUrl] = useState("");
-  const [currentAction, setCurrentAction] = useState("");
-  const [agentStatus, setAgentStatus] = useState<AgentStatus>("idle");
-  const [isManualMode, setIsManualMode] = useState(false);
-  const [currentGoal, setCurrentGoal] = useState("");
-  const [credentialRequest, setCredentialRequest] = useState<{ fields: string[] } | null>(null);
-  const [savedCredentials, setSavedCredentials] = useState<SavedCredential[]>([]);
+  const {
+    messages, steps, screenshot, currentUrl, currentAction, agentStatus, isManualMode, currentGoal,
+    credentialRequest, savedCredentials, isConnected, connectionState, toast, setToast,
+    handleSendMessage, handleCredentialSubmit, handleClearChat, handlePause, handleResume,
+    handleStop, handleToggleManual, handleHandBack, handleBrowserClick, handleBrowserScroll,
+    handleBrowserType, handleBrowserKeyPress, handleNavigate, handleRestartBrowser,
+    handleExportLog, handleVaultSave, handleVaultDelete
+  } = useAgent();
+
   const [showSettings, setShowSettings] = useState(false);
   const [showAddCred, setShowAddCred] = useState(false);
   const [newCredDomain, setNewCredDomain] = useState("");
@@ -73,164 +37,13 @@ export default function Home() {
   const [newCredPass, setNewCredPass] = useState("");
   const [editingCredId, setEditingCredId] = useState<string | null>(null);
   const [chatWidth, setChatWidth] = useState(460);
-  const [toast, setToast] = useState<string | null>(null);
-  const prevConnectionRef = useRef<string>("connecting");
   const isDragging = useRef(false);
-
-  const wsUrl = process.env.NEXT_PUBLIC_WS_URL || "ws://localhost:8080";
-  const { isConnected, connectionState, send, on } = useWebSocket(wsUrl);
-
-  // Load persisted messages on mount
-  useEffect(() => { setMessages(loadMessages()); }, []);
-  // Save messages on change
-  useEffect(() => { if (messages.length > 0) saveMessages(messages); }, [messages]);
-
-  // Reconnection toast
-  useEffect(() => {
-    if (prevConnectionRef.current === "reconnecting" && connectionState === "connected") {
-      setToast("Reconnected");
-    }
-    prevConnectionRef.current = connectionState;
-  }, [connectionState]);
 
   // Load persisted chat width
   useEffect(() => {
     const saved = localStorage.getItem("surfagent_chatwidth");
     if (saved) setChatWidth(Math.max(340, Math.min(700, parseInt(saved))));
   }, []);
-
-  const addAgentMessage = useCallback((content: string) => {
-    setMessages((prev) => [...prev, { id: genId(), role: "agent", content, timestamp: new Date() }]);
-  }, []);
-  const addErrorMessage = useCallback((content: string) => {
-    setMessages((prev) => [...prev, { id: genId(), role: "error", content, timestamp: new Date() }]);
-  }, []);
-
-  useEffect(() => {
-    on("screenshot", (data: { image: string; url: string }) => { setScreenshot(data.image); setCurrentUrl(data.url); });
-    on("agent_message", (data: { content: string }) => {
-      // Read steps from ref (avoids nesting setMessages inside setSteps which causes duplicates)
-      const currentSteps = stepsRef.current;
-      if (currentSteps.length > 0) {
-        const finalized = currentSteps.map((s) => s.status === "running" ? { ...s, status: "done" as const } : s);
-        setMessages((msgs) => [...msgs, { id: genId(), role: "agent", content: data.content, timestamp: new Date(), steps: finalized }]);
-        setSteps([]);
-        stepsRef.current = [];
-      } else {
-        setMessages((msgs) => [...msgs, { id: genId(), role: "agent", content: data.content, timestamp: new Date() }]);
-      }
-    });
-    on("action", (data: { action: string; status: string; detail?: string }) => {
-      const label = data.detail || data.action;
-      const status = data.status as StepEntry["status"];
-      setCurrentAction(label);
-      setSteps((prev) => {
-        let next;
-        if (status !== "running") {
-          const last = prev.findLastIndex((s) => s.status === "running");
-          if (last >= 0) { next = [...prev]; next[last] = { ...next[last], status, detail: data.detail }; }
-        }
-        if (!next) {
-          const updated = prev.map((s) => s.status === "running" && s.label.startsWith("Planning step") ? { ...s, status: "done" as const } : s);
-          next = [...updated, { id: genId(), label, status }];
-        }
-        stepsRef.current = next;
-        return next;
-      });
-    });
-    on("status", (data: { status: AgentStatus }) => {
-      setAgentStatus(data.status);
-      if (data.status === "completed" || data.status === "error" || data.status === "idle") {
-        setCurrentAction(""); setIsManualMode(false);
-        setSteps((prev) => {
-          const next = prev.map((s) => s.status === "running" ? { ...s, status: data.status === "error" ? "failed" as const : "done" as const } : s);
-          stepsRef.current = next;
-          return next;
-        });
-        if (data.status === "completed") { playNotificationSound(); setToast("Task completed"); }
-        if (data.status === "error") { playNotificationSound(); setToast("Task failed"); }
-        if (data.status !== "idle") setCurrentGoal("");
-      }
-    });
-    on("error", (data: { message: string }) => addErrorMessage(data.message));
-    on("thinking", (data: { content: string }) => {
-      setCurrentAction(data.content);
-      setSteps((prev) => {
-        const updated = prev.map((s) => s.status === "running" && s.label.startsWith("Planning step") ? { ...s, status: "done" as const } : s);
-        const next = [...updated, { id: genId(), label: data.content, status: "running" as const }];
-        stepsRef.current = next;
-        return next;
-      });
-    });
-    on("takeover_ready", () => {
-      setAgentStatus("takeover"); setIsManualMode(true);
-      setCurrentAction("Manual control");
-      addAgentMessage("Blocker detected! Click directly on the browser to resolve it. Click \"Hand Back\" when done.");
-    });
-    on("login_detected", (data: { fields: string[] }) => {
-      setCredentialRequest({ fields: data.fields });
-      addAgentMessage("Login form detected. Enter your credentials below.");
-    });
-    on("vault_list", (data: { credentials: SavedCredential[] }) => {
-      setSavedCredentials(data.credentials || []);
-    });
-  }, [on, addAgentMessage, addErrorMessage]);
-
-  // Request saved credentials on connect
-  useEffect(() => {
-    if (isConnected) send("vault_list", {});
-  }, [isConnected, send]);
-
-  const handleSendMessage = useCallback((content: string) => {
-    if (agentStatus === "running" || agentStatus === "paused" || agentStatus === "takeover") send("control", { action: "stop" });
-    setSteps([]); stepsRef.current = []; setIsManualMode(false); setCurrentGoal(content); setCredentialRequest(null);
-    setMessages((prev) => [...prev, { id: genId(), role: "user", content, timestamp: new Date() }]);
-    setTimeout(() => { send("task", { instruction: content }); setAgentStatus("running"); setCurrentAction("Starting task..."); }, 300);
-  }, [send, agentStatus]);
-
-  const handleCredentialSubmit = useCallback((creds: Record<string, string>) => {
-    send("credentials", creds); setCredentialRequest(null);
-    addAgentMessage("Credentials received. Filling the form...");
-  }, [send, addAgentMessage]);
-
-  const handleDeleteCredential = useCallback((id: string) => {
-    send("vault_delete", { id });
-  }, [send]);
-
-  const handleClearChat = useCallback(() => {
-    setMessages([]); setSteps([]); stepsRef.current = []; setCurrentAction(""); setCurrentGoal(""); setCredentialRequest(null);
-    localStorage.removeItem("surfagent_messages");
-  }, []);
-  const handlePause = useCallback(() => { send("control", { action: "pause" }); setAgentStatus("paused"); }, [send]);
-  const handleResume = useCallback(() => { send("control", { action: "resume" }); setIsManualMode(false); setAgentStatus("running"); }, [send]);
-  const handleStop = useCallback(() => { send("control", { action: "stop" }); setAgentStatus("idle"); setCurrentAction(""); setSteps([]); stepsRef.current = []; setIsManualMode(false); setCurrentGoal(""); setCredentialRequest(null); }, [send]);
-  const handleToggleManual = useCallback(() => { send("control", { action: "takeover" }); setIsManualMode(true); setAgentStatus("takeover"); setCurrentAction("Manual control"); }, [send]);
-  const handleHandBack = useCallback(() => { send("control", { action: "handback" }); setIsManualMode(false); setAgentStatus("running"); }, [send]);
-  const handleBrowserClick = useCallback((x: number, y: number) => send("browser_action", { action: "click", x, y }), [send]);
-  const handleBrowserScroll = useCallback((deltaY: number) => send("browser_action", { action: "scroll", deltaY }), [send]);
-  const handleBrowserType = useCallback((text: string) => send("browser_action", { action: "type", text }), [send]);
-  const handleBrowserKeyPress = useCallback((key: string) => send("browser_action", { action: "press", key }), [send]);
-  const handleNavigate = useCallback((url: string) => send("browser_action", { action: "navigate", url }), [send]);
-  const handleRestartBrowser = useCallback(() => { send("control", { action: "restart_browser" }); setAgentStatus("idle"); setScreenshot(null); setCurrentUrl(""); setCurrentAction(""); setSteps([]); setIsManualMode(false); setCurrentGoal(""); setCredentialRequest(null); }, [send]);
-
-  const handleExportLog = useCallback(() => {
-    const data = { messages, goal: currentGoal, timestamp: new Date().toISOString() };
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a"); a.href = url; a.download = `surfagent-session-${Date.now()}.json`; a.click();
-    URL.revokeObjectURL(url);
-  }, [messages, currentGoal]);
-
-  // Keyboard shortcut: Escape to hand back
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && isManualMode && (e.target as HTMLElement)?.tagName !== "INPUT") {
-        handleHandBack();
-      }
-    };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, [isManualMode, handleHandBack]);
 
   // Resizable panel drag
   const handleDragStart = useCallback((e: React.MouseEvent) => {
@@ -327,8 +140,7 @@ export default function Home() {
                   className="w-full bg-bg-elevated text-text-primary text-[11px] rounded px-3 py-1.5 border border-border-subtle focus:outline-none focus:border-accent placeholder:text-text-muted" />
                 <button onClick={() => {
                   if (newCredDomain && newCredUser && newCredPass) {
-                    if (editingCredId) send("vault_delete", { id: editingCredId });
-                    send("vault_save", { domain: newCredDomain, label: newCredDomain, fields: { username: newCredUser, password: newCredPass } });
+                    handleVaultSave(newCredDomain, newCredUser, newCredPass, editingCredId);
                     setNewCredDomain(""); setNewCredUser(""); setNewCredPass(""); setShowAddCred(false); setEditingCredId(null);
                   }
                 }} style={{ width: "100%", padding: "6px", fontSize: 11, fontWeight: 600, borderRadius: 6, background: "#4F46E5", color: "#fff", border: "none", cursor: "pointer" }}>
@@ -357,7 +169,7 @@ export default function Home() {
                     <path strokeLinecap="round" strokeLinejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
                   </svg>
                 </button>
-                <button onClick={() => { send("vault_delete", { id: c.id }); }} title="Delete"
+                <button onClick={() => { handleVaultDelete(c.id); }} title="Delete"
                   style={{ padding: 4, borderRadius: 4, background: "transparent", color: "#6B7280", border: "none", cursor: "pointer", opacity: 0 }}
                   className="group-hover:!opacity-100 hover:!text-red-400 transition-opacity">
                   <svg style={{ width: 12, height: 12 }} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
@@ -372,10 +184,10 @@ export default function Home() {
         <ChatPanel
           messages={messages} steps={steps}
           onSendMessage={handleSendMessage} onClearChat={handleClearChat} onExportLog={handleExportLog}
-          isConnected={isConnected} isRunning={agentStatus === "running"} agentStatus={agentStatus}
+          isConnected={isConnected}
           credentialRequest={credentialRequest} onCredentialSubmit={handleCredentialSubmit}
-          savedCredentials={savedCredentials} onDeleteCredential={handleDeleteCredential}
-          onManageSavedCredentials={() => send("vault_list", {})} currentUrl={currentUrl}
+          currentUrl={currentUrl}
+          currentGoal={currentGoal}
         />
       </div>
 

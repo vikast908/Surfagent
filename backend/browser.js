@@ -91,22 +91,20 @@ export class BrowserManager {
     }
   }
 
-  // Shared browser launch — eliminates duplication across launch/switchToHeaded/switchToHeadless
-  async _launchBrowser(headless, cookies = [], navigateTo = null) {
-    const args = ["--no-sandbox", "--disable-setuid-sandbox"];
-    if (headless) args.push("--disable-blink-features=AutomationControlled");
-    else args.push("--start-maximized");
+  // Shared browser launch
+  async _launchBrowser(cookies = [], navigateTo = null) {
+    const args = ["--no-sandbox", "--disable-setuid-sandbox", "--disable-blink-features=AutomationControlled", "--start-maximized"];
 
-    this.browser = await chromium.launch({ headless, args });
+    this.browser = await chromium.launch({ headless: false, args });
     this.context = await this.browser.newContext({
-      viewport: { width: 1280, height: 800 },
+      viewport: null, // Let it use the full window size
       userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
     });
-    if (headless) {
-      await this.context.addInitScript(() => {
-        Object.defineProperty(navigator, "webdriver", { get: () => false });
-      });
-    }
+    
+    await this.context.addInitScript(() => {
+      Object.defineProperty(navigator, "webdriver", { get: () => false });
+    });
+    
     if (cookies.length > 0) await this.context.addCookies(cookies);
     this.page = await this.context.newPage();
     this._attachNewTabListener();
@@ -115,7 +113,7 @@ export class BrowserManager {
     } else {
       await this.page.goto("about:blank");
     }
-    this.isHeaded = !headless;
+    this.isHeaded = false;
     this._crashed = false;
     this._newPages = [];
     this._attachCrashListener();
@@ -123,7 +121,7 @@ export class BrowserManager {
 
   async launch() {
     if (this.browser) return;
-    await this._launchBrowser(true);
+    await this._launchBrowser();
   }
 
   // Track new tabs/popups opened by target="_blank" or window.open
@@ -165,24 +163,6 @@ export class BrowserManager {
     this.page = pages.find((p) => !p.isClosed()) || pages[0];
     await this.page.bringToFront();
     return `Closed tab, now on: ${this.page.url()}`;
-  }
-
-  async _switchMode(headless) {
-    const currentUrl = this.getUrl();
-    const cookies = await this.context.cookies();
-    this.stopStreaming();
-    await this.browser.close();
-    await this._launchBrowser(headless, cookies, currentUrl);
-  }
-
-  async switchToHeaded() {
-    if (this.isHeaded) return;
-    await this._switchMode(false);
-  }
-
-  async switchToHeadless() {
-    if (!this.isHeaded) return;
-    await this._switchMode(true);
   }
 
   async getScreenshot() {

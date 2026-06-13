@@ -24,7 +24,23 @@ if (!API_KEY || API_KEY.startsWith("your-")) {
 
 const agentOpts = { provider: LLM_PROVIDER, apiKey: API_KEY };
 
-const wss = new WebSocketServer({ port: PORT });
+const WS_AUTH_TOKEN = process.env.WS_AUTH_TOKEN || "surfagent_dev_token_2026";
+
+const wss = new WebSocketServer({ 
+  port: PORT,
+  verifyClient: (info, callback) => {
+    const url = new URL(info.req.url, `http://${info.req.headers.host}`);
+    const token = url.searchParams.get("token");
+    
+    if (token === WS_AUTH_TOKEN) {
+      callback(true);
+    } else {
+      console.warn(`[Server] Rejected unauthorized connection attempt from ${info.req.socket.remoteAddress}`);
+      callback(false, 401, "Unauthorized: Invalid or missing token");
+    }
+  }
+});
+
 const browser = new BrowserManager();
 let agent = new Agent(agentOpts);
 let currentTaskRunning = false;
@@ -245,13 +261,6 @@ wss.on("connection", (ws) => {
             agent.stop();
             currentTaskRunning = false;
             logger.endSession("stopped", "Stopped by user");
-            if (browser.isHeaded) {
-              browser.switchToHeadless().then(() => {
-                browser.startStreaming((frame) => send("screenshot", frame), 500);
-              }).catch((err) => {
-                console.error("[Server] Headless switch failed:", err);
-              });
-            }
             send("status", { status: "idle" });
             agent = new Agent(agentOpts);
             break;

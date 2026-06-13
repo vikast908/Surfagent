@@ -10,6 +10,10 @@
 </p>
 
 <p align="center">
+  <img src="https://img.shields.io/badge/npx-surfagent-4F46E5?style=for-the-badge&logo=npm" alt="npx surfagent" />
+</p>
+
+<p align="center">
   <img src="https://img.shields.io/badge/Next.js-14-000000?style=flat-square&logo=next.js" alt="Next.js" />
   <img src="https://img.shields.io/badge/Playwright-Chromium-2EAD33?style=flat-square&logo=playwright" alt="Playwright" />
   <img src="https://img.shields.io/badge/OpenAI-GPT--4o-412991?style=flat-square&logo=openai" alt="OpenAI" />
@@ -19,13 +23,28 @@
 </p>
 
 <p align="center">
-  <a href="#quick-start">Quick Start</a> &bull;
+  <a href="#-quick-start-no-install">Quick Start</a> &bull;
   <a href="#features">Features</a> &bull;
   <a href="#how-it-works">How It Works</a> &bull;
   <a href="#architecture">Architecture</a> &bull;
   <a href="#token-compression">Token Compression</a> &bull;
   <a href="#credential-vault">Credential Vault</a>
 </p>
+
+---
+
+## ⚡ Quick Start (No Install)
+
+The fastest way to run SurfAgent is via `npx`. Ensure you have Node.js installed, then run:
+
+```bash
+# Set your API key
+export ANTHROPIC_API_KEY=sk-...  # or set in your environment
+# Run directly
+npx surfagent
+```
+
+SurfAgent will automatically launch its backend, frontend, and open the UI in your browser. All logs and saved credentials will be stored securely in `~/.surfagent`.
 
 ---
 
@@ -37,35 +56,22 @@ When it hits a CAPTCHA, needs login credentials, or encounters something it can'
 
 ---
 
-## Quick Start
+## 🛠️ Manual Setup
 
 ```bash
 # Clone
 git clone https://github.com/vikast908/Surfagent.git
 cd Surfagent
 
+# Install dependencies for both parts
+npm run install:all
+
 # Backend
 cd backend
-npm install
-npx playwright install chromium
 cp .env.example .env  # Add your API key
 
-# Frontend
-cd ../frontend
-npm install
-
-# Run (two terminals)
-cd backend && npm run dev     # Terminal 1
-cd frontend && npm run dev    # Terminal 2
-
-# Open http://localhost:3000
-```
-
-**Set your API key** in `backend/.env`:
-```env
-LLM_PROVIDER=openai
-OPENAI_API_KEY=sk-...
-VAULT_SECRET=your-strong-secret-here
+# Run
+npm start
 ```
 
 ---
@@ -211,30 +217,29 @@ Next time the agent hits LinkedIn login → auto-fills from vault → continues 
 
 ```
 SurfAgent/
+├── cli.js                 Root orchestrator for npx usage
 ├── backend/
 │   ├── server.js          WebSocket server — routes messages, manages lifecycle
 │   ├── agent.js           LLM agent loop — planning, execution, recovery
 │   ├── browser.js         Playwright — 17 actions, a11y tree, blocker detection
-│   ├── logger.js          Session logging with async batched writes
-│   ├── vault.js           AES-256-GCM encrypted credential storage
-│   ├── logs/              Session logs (gitignored)
+│   ├── config.js          Global config (paths to ~/.surfagent)
+│   ├── logger.js          Session logging (stores in ~/.surfagent/logs)
+│   ├── vault.js           AES-256-GCM encrypted vault (stores in ~/.surfagent)
 │   └── .env               API keys + vault secret (gitignored)
 │
 ├── frontend/
 │   ├── src/app/
-│   │   ├── page.tsx       Main page — state, WebSocket, resizable layout
-│   │   ├── layout.tsx     Root layout
+│   │   ├── page.tsx       Main layout (consumes AgentContext)
+│   │   ├── layout.tsx     Root layout with AgentProvider
 │   │   └── globals.css    Animations, ripple effects
+│   ├── src/context/
+│   │   └── AgentContext.tsx Global state management & WebSocket logic
 │   ├── src/components/
 │   │   ├── ChatPanel.tsx  Chat, steps, credentials, examples, copy, export
 │   │   └── BrowserView.tsx Interactive browser with click/scroll/type
 │   ├── src/hooks/
 │   │   └── useWebSocket.ts Auto-reconnecting WebSocket with heartbeat
 │   └── tailwind.config.ts Calm Intelligence design system
-│
-├── plan.md                Build plan
-├── prd.txt                Product requirements
-└── design.txt             Design system spec
 ```
 
 ---
@@ -268,59 +273,6 @@ Typography: **Inter** for UI, **JetBrains Mono** for logs/code. Animations: 150-
 | Communication | WebSocket with 30s heartbeat |
 | Streaming | JPEG screenshots at 2fps |
 | Encryption | AES-256-GCM (Node.js crypto) |
-
----
-
-## Session Logs
-
-Every task logged to `backend/logs/`:
-
-**JSON log** — full structured record:
-```json
-{
-  "sessionId": "2026-04-11T14-30-22_a3f2",
-  "task": "go to linkedin and search for PM jobs",
-  "entries": [
-    { "type": "action", "action": "goto", "detail": "Navigate to linkedin.com" },
-    { "type": "action_result", "status": "done", "result": "Navigated [450ms]" },
-    { "type": "action_error", "error": "element not visible", "pageUrl": "..." }
-  ]
-}
-```
-
-**Summary file** — human-readable:
-```
-=== SurfAgent Session Summary ===
-Task: go to linkedin and search for PM jobs
-Status: completed | Duration: 45.2s | Actions: 12 | Errors: 1
-```
-
----
-
-## Edge Cases Handled
-
-| Category | What's Covered |
-|----------|---------------|
-| Custom UI | React Select, custom dropdowns, shadow DOM |
-| Typeahead | Slow typing with suggestion wait |
-| Hover menus | Hover action to reveal hidden content |
-| Multi-tab | New tab detection, switch, close |
-| Mobile layouts | Viewport switching |
-| Infinite scroll | Scroll + lazy load detection |
-| Form validation | HTML5 + visible error detection |
-| Redirect loops | URL history tracking |
-| Anti-automation | Human-like delays, stealth flags |
-| Payment iframes | Stripe/Razorpay/PayPal detection |
-| OAuth/OTP/Magic Link | Auth type detection + user handoff |
-
----
-
-## Contributing
-
-1. Fork the repo
-2. Create a feature branch
-3. Make your changes
-4. Submit a PR
 
 ---
 
