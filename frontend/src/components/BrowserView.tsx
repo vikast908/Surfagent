@@ -124,7 +124,9 @@ export default function BrowserView({
   const isActive = agentStatus === "running" || agentStatus === "paused" || agentStatus === "takeover";
 
   return (
-    <div className="flex flex-col h-full bg-bg-surface rounded-xl border border-border-subtle overflow-hidden">
+    <div className={`flex flex-col h-full bg-bg-surface rounded-xl border overflow-hidden transition-shadow duration-300 ${
+      agentStatus === "running" && !isManualMode ? "border-accent/50 animate-exec-pulse" : "border-border-subtle"
+    }`}>
       {/* Controls row */}
       <div style={{ display: "flex", alignItems: "center", gap: "6px", padding: "8px 12px", background: "#1F2937", borderBottom: "1px solid #374151", flexWrap: "wrap" }}>
         <span style={{ width: 8, height: 8, borderRadius: "50%", background: isConnected ? "#22C55E" : "#EF4444", marginRight: 4 }} />
@@ -156,14 +158,14 @@ export default function BrowserView({
             <div
               key={idx}
               onClick={() => onSwitchTab(idx)}
-              className={`flex items-center max-w-[150px] min-w-[80px] px-3 py-1.5 rounded-t-lg border border-b-0 cursor-pointer transition-colors ${
+              className={`flex items-center max-w-[150px] min-w-[80px] px-3 py-1.5 rounded-t-lg border border-b-0 cursor-pointer transition-colors animate-tab-enter ${
                 idx === activeTabIndex
                   ? "bg-bg text-text-primary border-border-strong border-b-transparent z-10"
                   : "bg-bg-elevated/50 text-text-muted border-border-subtle hover:bg-bg-elevated"
               }`}
-              style={{ marginBottom: idx === activeTabIndex ? -1 : 0 }}
+              style={{ marginBottom: idx === activeTabIndex ? -1 : 0, animationDelay: `${idx * 50}ms` }}
             >
-              <div className={`w-2 h-2 rounded-full mr-2 flex-shrink-0 ${idx === activeTabIndex ? "bg-accent" : "bg-border-strong"}`} />
+              <div className={`w-2 h-2 rounded-full mr-2 flex-shrink-0 transition-colors ${idx === activeTabIndex ? "bg-accent" : "bg-border-strong"}`} />
               <span className="text-[10px] truncate" title={tab.title}>{tab.title || "New Tab"}</span>
             </div>
           ))}

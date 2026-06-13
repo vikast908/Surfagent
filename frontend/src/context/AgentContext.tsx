@@ -100,6 +100,22 @@ function playNotificationSound() {
   } catch { /* ignore */ }
 }
 
+function playTickSound() {
+  try {
+    const ctx = new AudioContext();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.frequency.value = 1200;
+    osc.type = "sine";
+    gain.gain.value = 0.02;
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.05);
+    osc.start(ctx.currentTime);
+    osc.stop(ctx.currentTime + 0.05);
+  } catch { /* ignore */ }
+}
+
 export function AgentProvider({ children }: { children: ReactNode }) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [steps, setSteps] = useState<StepEntry[]>([]);
@@ -162,6 +178,7 @@ export function AgentProvider({ children }: { children: ReactNode }) {
     on("action", (data: Record<string, unknown>) => {
       const label = (data.detail as string) || (data.action as string);
       const status = data.status as StepEntry["status"];
+      if (status === "done") playTickSound();
       setCurrentAction(label);
       setSteps((prev) => {
         let next;
