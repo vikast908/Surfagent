@@ -95,12 +95,19 @@ export class BrowserManager {
 
   // Shared browser launch
   async _launchBrowser(cookies = [], navigateTo = null) {
-    const args = ["--no-sandbox", "--disable-setuid-sandbox", "--disable-blink-features=AutomationControlled", "--start-maximized"];
+    // Headless by default — the live view streams into the SurfAgent UI, so there's
+    // no separate desktop browser window. Set HEADLESS=false to pop the real window
+    // (useful for debugging via DevTools). Manual control still works via the UI overlay.
+    const headless = process.env.HEADLESS !== "false";
+    const args = ["--no-sandbox", "--disable-setuid-sandbox", "--disable-blink-features=AutomationControlled"];
+    if (!headless) args.push("--start-maximized");
 
-    this.browser = await chromium.launch({ headless: false, args });
-    
+    this.browser = await chromium.launch({ headless, args });
+
     const contextOptions = {
-      viewport: null, // Let it use the full window size
+      // Headless has no window to size to — pin a viewport for consistent screenshots;
+      // headed uses the full maximized window.
+      viewport: headless ? { width: 1366, height: 800 } : null,
       userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
     };
     
@@ -122,7 +129,7 @@ export class BrowserManager {
     } else {
       await this.page.goto("about:blank");
     }
-    this.isHeaded = false;
+    this.isHeaded = process.env.HEADLESS === "false";
     this._crashed = false;
     this._newPages = [];
     this._attachCrashListener();
@@ -1182,21 +1189,30 @@ export class BrowserManager {
         // content region, so the model can actually read & summarize prose. Interactive-
         // element extraction alone misses article bodies (the text-only failure mode).
         const readableText = () => {
+          const pick = (root) => {
+            if (!root) return "";
+            const parts = [];
+            const seenTx = new Set();
+            let total = 0;
+            for (const n of root.querySelectorAll("h1, h2, h3, p, li, blockquote")) {
+              const tx = (n.innerText || "").replace(/\s+/g, " ").trim();
+              if (tx.length < 2 || seenTx.has(tx)) continue;
+              seenTx.add(tx);
+              parts.push(tx);
+              total += tx.length + 1;
+              if (total > 3000) break;
+            }
+            return parts.join("\n").slice(0, 3000);
+          };
           const root =
             document.querySelector("#mw-content-text .mw-parser-output") || // Wikipedia article body
-            document.querySelector("article, [role='main'], main, #content, .content") ||
+            document.querySelector("article, [role='main'], main, #content, .content, #search, #rso, #center_col") || // articles + search/results pages
             document.body;
-          if (!root) return "";
-          const parts = [];
-          let total = 0;
-          for (const n of root.querySelectorAll("p, h1, h2, h3, li, blockquote")) {
-            const tx = (n.innerText || "").replace(/\s+/g, " ").trim();
-            if (tx.length < 2) continue;
-            parts.push(tx);
-            total += tx.length + 1;
-            if (total > 3000) break;
-          }
-          return parts.join("\n").slice(0, 3000);
+          let out = pick(root);
+          // Sparse main region (e.g. results in nested divs) → scan the whole page so
+          // headlines/list items are still captured for text-only models.
+          if (out.length < 200) out = pick(document.body);
+          return out;
         };
         const txt = readableText();
 

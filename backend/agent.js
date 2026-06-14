@@ -919,12 +919,14 @@ export class Agent {
         // Data Extraction
         if (action.type === "extract_data") {
           const extractedData = action.params?.data || "No data extracted";
+          let host = browser.getUrl();
+          try { host = new URL(host).hostname.replace("www.", ""); } catch { /* keep raw */ }
           onAction("extract_data", "done", `Extracted Data: ${extractedData.slice(0, 50)}...`);
           onMessage(`**Extracted Data:**\n\`\`\`json\n${extractedData}\n\`\`\``);
           if (onPartial) onPartial({ data: extractedData, url: browser.getUrl() });
           if (logger) logger.logAction("extract_data", extractedData);
-          this._actionLog.push(`Extracted data from ${browser.getUrl()}`);
-          this._recordFact(`Extracted data from ${browser.getUrl()}`);
+          this._actionLog.push(`Extracted data from ${host}`);
+          this._recordFact(`Extracted data from ${host}`);
           emitMemory();
           continue;
         }
@@ -1095,20 +1097,21 @@ export class Agent {
         if (logger) logger.logAction(action.type, `${desc} [${metrics.duration}ms]`);
 
         if (error) {
-          const errDesc = `${desc} → ${error.message}`;
-          onAction(action.type, "failed", `Failed: ${error.message}`);
+          const clean = cleanErr(error.message);
+          const errDesc = `${desc} → ${clean}`;
+          onAction(action.type, "failed", `Failed: ${clean}`);
           this._failedActions.push(errDesc);
-          if (onSelfCorrect) onSelfCorrect({ reason: `"${desc}" didn't work (${error.message}). Trying a different approach.` });
+          if (onSelfCorrect) onSelfCorrect({ reason: `"${desc}" didn't work (${clean}). Trying a different approach.` });
           if (logger) logger.logActionError(desc, error, browser.getUrl());
 
-          if (error.message.toLowerCase().includes("redirect loop")) {
+          if (clean.toLowerCase().includes("redirect loop")) {
             onError("Redirect loop. Trying different approach.");
             break;
           }
-          if (error.message.includes("timed out")) {
+          if (clean.toLowerCase().includes("timed out") || clean.toLowerCase().includes("timeout")) {
             onError(`Action timed out after ${Math.round(metrics.duration / 1000)}s`);
           } else {
-            onError(`Action failed: ${error.message}`);
+            onError(`Action failed: ${clean}`);
           }
         } else {
           onAction(action.type, "done", result);
@@ -1144,6 +1147,12 @@ export class Agent {
       onStatus("completed");
     }
   }
+}
+
+// Strip ANSI color codes + collapse whitespace from provider/Playwright errors so the
+// UI shows a clean one-line message (not raw escape codes or multi-line HTML dumps).
+function cleanErr(msg) {
+  return String(msg || "").replace(/\[[0-9;]*m/g, "").replace(/\s+/g, " ").trim().slice(0, 160);
 }
 
 // Coarse phase for the UI "stage rail" — maps each action type to a stage.

@@ -62,14 +62,14 @@ const StepItem = memo(function StepItem({ step }: { step: StepEntry }) {
           onClick={() => step.detail && setExpanded(!expanded)}
           aria-expanded={step.detail ? expanded : undefined}
           disabled={!step.detail}
-          className={`text-[13px] font-mono text-left leading-snug ${
+          className={`text-[13px] font-mono text-left leading-snug break-words ${
             step.status === "done" ? "text-text-muted" : step.status === "failed" ? "text-error" : "text-text-secondary"
           } ${step.detail ? "hover:text-text-primary cursor-pointer" : "cursor-default"}`}
         >
           {step.label}
           {step.detail && <span aria-hidden="true" className="text-text-muted ml-1">{expanded ? "▾" : "▸"}</span>}
         </button>
-        {expanded && step.detail && <p className="text-xs text-text-muted font-mono mt-0.5 pl-0.5">{step.detail}</p>}
+        {expanded && step.detail && <p className="text-xs text-text-muted font-mono mt-0.5 pl-0.5 break-words">{step.detail}</p>}
       </div>
     </div>
   );
@@ -302,7 +302,7 @@ export default function ChatPanel({
                     </div>
                   ) : msg.role === "error" ? (
                     <div role="alert" className="ml-10 bg-error/10 border border-error/30 rounded-lg px-3 py-2">
-                      <p className="text-xs text-error font-medium">{msg.content}</p>
+                      <p className="text-xs text-error font-medium break-words">{msg.content}</p>
                     </div>
                   ) : msg.role === "agent" ? (
                     <div className="flex items-start gap-3">
@@ -355,7 +355,7 @@ export default function ChatPanel({
                     </div>
                   ) : (
                     <div className="ml-10 px-3 py-2 bg-warning/5 border border-warning/20 rounded-lg">
-                      <p className="text-xs text-warning">{msg.content}</p>
+                      <p className="text-xs text-warning break-words">{msg.content}</p>
                     </div>
                   )}
                 </div>

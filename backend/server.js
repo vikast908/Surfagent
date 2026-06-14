@@ -101,6 +101,7 @@ const vault = new CredentialVault(process.env.VAULT_SECRET);
 async function init() {
   await browser.launch();
   console.log(`[Server] Browser launched`);
+  console.log(`[Server] Browser mode: ${process.env.HEADLESS === "false" ? "headed (separate window)" : "headless (streamed to UI)"}`);
   console.log(`[Server] LLM provider: ${LLM_PROVIDER}`);
   console.log(`[Server] Model: ${LLM_MODEL || "(provider default)"}${LLM_BASE_URL ? ` @ ${LLM_BASE_URL}` : ""}`);
   console.log(`[Server] Visual grounding: ${LLM_VISION ? "on" : "off"}`);

@@ -148,13 +148,13 @@ function AgentInsights({ selfCorrection, partialResults, summary, running }: {
   const [showSummary, setShowSummary] = useState(true);
   if (!selfCorrection && partialResults.length === 0 && !summary) return null;
   return (
-    <div className="border-b border-border-subtle">
+    <div className="border-b border-border-subtle overflow-hidden">
       {selfCorrection && (
         <div role="status" className="flex items-start gap-2 px-4 py-2 bg-warning/5 tint-solid-warning animate-slide-in">
           <svg aria-hidden="true" className="w-3.5 h-3.5 text-warning animate-spin-slow mt-px flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
             <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
           </svg>
-          <span className="text-[11px] text-warning leading-snug"><span className="font-semibold">Adjusting:</span> {selfCorrection}</span>
+          <span className="text-[11px] text-warning leading-snug min-w-0 break-words"><span className="font-semibold">Adjusting:</span> {selfCorrection}</span>
         </div>
       )}
       {partialResults.length > 0 && (
@@ -170,7 +170,7 @@ function AgentInsights({ selfCorrection, partialResults, summary, running }: {
           {showResults && (
             <div className="mt-2 space-y-1.5">
               {partialResults.map((r, i) => (
-                <pre key={i} className="bg-bg text-text-secondary text-[11px] p-2 rounded border border-border-subtle overflow-x-auto whitespace-pre-wrap font-mono max-h-40">{r.data}</pre>
+                <pre key={i} className="bg-bg text-text-secondary text-[11px] p-2 rounded border border-border-subtle overflow-auto whitespace-pre-wrap break-all font-mono max-h-40">{r.data}</pre>
               ))}
             </div>
           )}
@@ -189,7 +189,7 @@ function AgentInsights({ selfCorrection, partialResults, summary, running }: {
                   <span className="text-[10px] font-semibold uppercase tracking-wider text-text-muted block mb-0.5">Actions taken</span>
                   <ul className="space-y-0.5">
                     {summary.actions.map((a, i) => (
-                      <li key={i} className="text-[11px] text-text-secondary leading-snug flex gap-1.5"><span aria-hidden="true" className="text-success flex-shrink-0">✓</span>{a}</li>
+                      <li key={i} className="text-[11px] text-text-secondary leading-snug flex gap-1.5"><span aria-hidden="true" className="text-success flex-shrink-0">✓</span><span className="min-w-0 break-words">{a}</span></li>
                     ))}
                   </ul>
                 </div>

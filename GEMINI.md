@@ -16,7 +16,7 @@ This document codifies the "Strict Standards" for the SurfAgent codebase. All fu
 - **Robust Parsing:** Never use loose regex for LLM output parsing. Always use index-based boundary detection and strict schema validation.
 - **Action Validation:** Every action must be validated before execution. Dropping malformed actions is preferred over crashing.
 - **State Awareness:** The agent must always observe the page state before and after actions. Never assume success.
-- **Execution Mode:** Use Headed mode for local development to allow for zero-latency manual intervention and direct debugging via DevTools.
+- **Execution Mode:** Headless by default — the live browser streams into the UI, which is the control surface for manual intervention, so no separate window opens. Set `HEADLESS=false` for a visible Chromium window when debugging via DevTools.
 
 ---
 

@@ -53,7 +53,7 @@ SurfAgent will automatically launch its backend, frontend, and open the UI in yo
 
 ## What It Does
 
-SurfAgent runs a real (headed) Chromium browser, takes your natural language instructions, and executes them step by step. It navigates websites, fills forms, clicks buttons, handles logins, and completes complex multi-step workflows — all while you watch live via screenshot streaming.
+SurfAgent runs a Chromium browser **headless by default** — the live view streams into the UI, so no separate window pops up (set `HEADLESS=false` to open the real window for debugging). It takes your natural language instructions and executes them step by step. It navigates websites, fills forms, clicks buttons, handles logins, and completes complex multi-step workflows — all while you watch live via screenshot streaming.
 
 When it hits a CAPTCHA, needs login credentials, or encounters something it can't handle — it pauses and lets you take control directly from the web UI. Click on the screenshot to interact, solve the problem, and hand back.
 
@@ -296,7 +296,7 @@ Typography: **Inter** for UI, **JetBrains Mono** for logs/code. Animations: 150-
 |-------|-----------|
 | Frontend | Next.js 14, React 18, Tailwind CSS, TypeScript |
 | Backend | Node.js (ES Modules) |
-| Browser | Playwright (Chromium, headed) |
+| Browser | Playwright (Chromium, headless — streamed to UI; `HEADLESS=false` for a window) |
 | LLM | OpenAI GPT-4o · Anthropic Claude · DeepSeek (OpenAI-compatible) |
 | Communication | WebSocket with 30s heartbeat |
 | Streaming | JPEG screenshots at 2fps |
