@@ -1,7 +1,11 @@
 # 🧠 Calm Intelligence v2 — Advanced Design System for Agentic Apps
 
-A **world-class design system** for AI agents (Manus-style, browser agents, copilots).  
+A **world-class design system** for AI agents (Manus-style, browser agents, copilots).
 Evolved from UI → **Cognitive Interface System**.
+
+> This file is the design *philosophy*. The operational, enforceable spec it implements —
+> microinteractions, motion tokens, state machines, all component states, and WCAG 2.2 behavior —
+> lives in [`docs/UX_SPEC.md`](docs/UX_SPEC.md).
 
 ---
 

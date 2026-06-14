@@ -1,5 +1,11 @@
 # 📘 Product Requirements Document (PRD)
-## Product: AI Browser Agent
+## Product: AI Browser Agent (SurfAgent)
+
+> **Status (2026):** SurfAgent has shipped well beyond this original MVP — surfaced memory,
+> plan/confidence/risk layers, self-correction, run history + replay, a per-action confidence gate,
+> multi-tab support, manual take-over, an encrypted credential vault, and multi-provider LLM
+> (OpenAI / Anthropic / DeepSeek). This document is kept for historical context; for current
+> capabilities see `README.md`, and for the UX contract see `docs/UX_SPEC.md`.
 
 ---
 
@@ -175,19 +181,20 @@ Build an AI system that:
 - Live streaming
 - Pause/resume
 
-### Excluded
-- Memory
-- Multi-agent workflows
-- Advanced planning
+### Excluded (at MVP — note: memory and advanced planning have since shipped)
+- Memory ✅ now shipped (surfaced memory + task ledger)
+- Multi-agent workflows (still out of scope)
+- Advanced planning ✅ now shipped (plan/confidence/risk + self-correction)
 
 ---
 
 ## 10. 🔮 Future Scope
 
-- Memory (context retention)
-- Multi-tab workflows
-- Autonomous long tasks
-- Plugin ecosystem
+- Memory (context retention) ✅ shipped
+- Multi-tab workflows ✅ shipped
+- Autonomous long tasks ✅ shipped (run history + replay, context-window management)
+- Plugin ecosystem (future)
+- Vision on more providers / token-level streaming (future)
 
 ---
 

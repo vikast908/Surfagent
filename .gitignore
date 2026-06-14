@@ -1,12 +1,34 @@
+# Dependencies
 node_modules/
+
+# Build output
 .next/
+out/
+build/
+dist/
 *.tsbuildinfo
+
+# Env / secrets (keep the .example templates)
 .env
 .env.*
+!.env.example
+
+# Logs
 *.log
-dist/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
 backend/logs/
+
+# Credential vault (encrypted, but never commit)
 backend/vault.enc
+
+# OS / editor cruft
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
 
 # Working / session scratch docs (local-only)
 plan.md

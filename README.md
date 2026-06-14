@@ -26,6 +26,7 @@
 <p align="center">
   <a href="#-quick-start-no-install">Quick Start</a> &bull;
   <a href="#features">Features</a> &bull;
+  <a href="#configuration">Configuration</a> &bull;
   <a href="#how-it-works">How It Works</a> &bull;
   <a href="#architecture">Architecture</a> &bull;
   <a href="#token-compression">Token Compression</a> &bull;
@@ -47,7 +48,9 @@ export ANTHROPIC_API_KEY=sk-...                                  # Anthropic (Cl
 npx surfagent
 ```
 
-SurfAgent will automatically launch its backend, frontend, and open the UI in your browser. All logs and saved credentials will be stored securely in `~/.surfagent`.
+SurfAgent will automatically launch its backend, frontend, and open the UI in your browser. All logs and saved credentials are stored locally in `~/.surfagent`.
+
+> **Note:** the `npx` flow requires the package to be published to npm. For local development or contributing, use **Manual Setup** below.
 
 ---
 
@@ -69,13 +72,50 @@ cd Surfagent
 # Install dependencies for both parts
 npm run install:all
 
-# Backend
+# Configure the backend
 cd backend
-cp .env.example .env  # Add your API key
+cp .env.example .env     # add your API key + set LLM_PROVIDER
+cd ..
 
-# Run
+# (optional) configure the frontend
+cp frontend/.env.example frontend/.env.local
+
+# Run both (backend + frontend, opens the UI)
 npm start
+
+# …or run them separately for development:
+# npm run dev:backend     # WebSocket server + headless browser on :8080
+# npm run dev:frontend    # Next.js UI on :3000
 ```
+
+---
+
+## Configuration
+
+Backend config lives in `backend/.env` (copy from `backend/.env.example`); frontend config in `frontend/.env.local` (copy from `frontend/.env.example`).
+
+### Backend — `backend/.env`
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `LLM_PROVIDER` | `anthropic` | `anthropic` · `openai` · `deepseek` |
+| `ANTHROPIC_API_KEY` | — | Required when provider is `anthropic` |
+| `OPENAI_API_KEY` | — | Required when provider is `openai` |
+| `DEEPSEEK_API_KEY` | — | Required when provider is `deepseek` (OpenAI-compatible, text-only) |
+| `LLM_MODEL` | per-provider | Override model (e.g. `gpt-4o`, `deepseek-chat`, `claude-sonnet-4-…`) |
+| `LLM_BASE_URL` | per-provider | Override API base URL (OpenAI-compatible providers) |
+| `LLM_VISION` | `on` (`off` for deepseek) | Feed page screenshots to the model (needs a vision-capable model) |
+| `HEADLESS` | `true` | Run the browser headless (streamed to the UI). `false` opens a real window for debugging |
+| `PORT` | `8080` | WebSocket server port |
+| `WS_AUTH_TOKEN` | `surfagent_dev_token_2026` | **Change this** — shared token the UI uses to connect |
+| `VAULT_SECRET` | dev default | **Change this** — AES key for the credential vault |
+
+### Frontend — `frontend/.env.local`
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `NEXT_PUBLIC_WS_URL` | `ws://localhost:8080` | Backend WebSocket URL |
+| `NEXT_PUBLIC_WS_AUTH_TOKEN` | `surfagent_dev_token_2026` | Must match the backend `WS_AUTH_TOKEN` |
 
 ---
 
@@ -304,9 +344,40 @@ Typography: **Inter** for UI, **JetBrains Mono** for logs/code. Animations: 150-
 
 ---
 
+## Documentation
+
+| Doc | What's inside |
+|-----|---------------|
+| [`docs/UX_SPEC.md`](docs/UX_SPEC.md) | Canonical UX spec — microinteractions, motion, state machines, accessibility |
+| [`design.txt`](design.txt) | "Calm Intelligence" design philosophy |
+| [`GEMINI.md`](GEMINI.md) | Engineering & UX strict standards |
+| [`CLAUDE.md`](CLAUDE.md) | Guide for AI coding agents working in this repo |
+| [`prd.txt`](prd.txt) | Original product requirements (historical) |
+
+---
+
+## Security
+
+- **Credentials never reach the LLM.** Saved logins are AES-256-GCM encrypted at rest (`~/.surfagent/vault.enc`) and injected directly into the browser — never sent to the model or written to logs.
+- **Change the defaults** before exposing SurfAgent beyond localhost: set a strong `WS_AUTH_TOKEN` and `VAULT_SECRET` in `backend/.env`.
+- `backend/.env` (your API keys) is gitignored — never commit it.
+- The browser uses automation-detection mitigations but is **not** a hardened sandbox; run it on machines and accounts you trust.
+
+---
+
+## Contributing
+
+Contributions are welcome!
+
+1. Read [`GEMINI.md`](GEMINI.md) (engineering standards) and [`docs/UX_SPEC.md`](docs/UX_SPEC.md) (UX standards) before making UI changes.
+2. Make sure `cd frontend && npm run build` passes with zero warnings or errors.
+3. Keep changes surgical and well-scoped, and never commit secrets.
+
+---
+
 ## License
 
-MIT
+[MIT](LICENSE) © Vikas
 
 ---
 
