@@ -18,6 +18,7 @@
   <img src="https://img.shields.io/badge/Playwright-Chromium-2EAD33?style=flat-square&logo=playwright" alt="Playwright" />
   <img src="https://img.shields.io/badge/OpenAI-GPT--4o-412991?style=flat-square&logo=openai" alt="OpenAI" />
   <img src="https://img.shields.io/badge/Anthropic-Claude-D97706?style=flat-square" alt="Anthropic" />
+  <img src="https://img.shields.io/badge/DeepSeek-OpenAI--compatible-4F46E5?style=flat-square" alt="DeepSeek" />
   <img src="https://img.shields.io/badge/TypeScript-Ready-3178C6?style=flat-square&logo=typescript" alt="TypeScript" />
   <img src="https://img.shields.io/badge/License-MIT-green?style=flat-square" alt="MIT License" />
 </p>
@@ -38,8 +39,10 @@
 The fastest way to run SurfAgent is via `npx`. Ensure you have Node.js installed, then run:
 
 ```bash
-# Set your API key
-export ANTHROPIC_API_KEY=sk-...  # or set in your environment
+# Set your API key (pick one provider)
+export ANTHROPIC_API_KEY=sk-...                                  # Anthropic (Claude) — default
+# export OPENAI_API_KEY=sk-...   && export LLM_PROVIDER=openai
+# export DEEPSEEK_API_KEY=sk-... && export LLM_PROVIDER=deepseek # OpenAI-compatible, text-only
 # Run directly
 npx surfagent
 ```
@@ -50,7 +53,7 @@ SurfAgent will automatically launch its backend, frontend, and open the UI in yo
 
 ## What It Does
 
-SurfAgent runs a headless Chromium browser, takes your natural language instructions, and executes them step by step. It navigates websites, fills forms, clicks buttons, handles logins, and completes complex multi-step workflows — all while you watch live via screenshot streaming.
+SurfAgent runs a real (headed) Chromium browser, takes your natural language instructions, and executes them step by step. It navigates websites, fills forms, clicks buttons, handles logins, and completes complex multi-step workflows — all while you watch live via screenshot streaming.
 
 When it hits a CAPTCHA, needs login credentials, or encounters something it can't handle — it pauses and lets you take control directly from the web UI. Click on the screenshot to interact, solve the problem, and hand back.
 
@@ -88,7 +91,7 @@ npm start
 | **17 Action Types** | goto, click, type, hover, scroll, type_slowly, select_option, switch_tab, set_viewport, wait_for_network, check_validation, dismiss_overlay, and more |
 | **Accessibility Tree** | Uses Playwright's a11y API for reliable element targeting |
 | **Visual Grounding** | Feeds the page screenshot to the model so it can *see* canvas, icons, charts, and layout — not just the DOM (toggle with `LLM_VISION`) |
-| **Multi-Provider LLM** | OpenAI (GPT-4o) or Anthropic (Claude Sonnet) |
+| **Multi-Provider LLM** | OpenAI (GPT-4o), Anthropic (Claude), or DeepSeek (`deepseek-chat`, OpenAI-compatible, text-only) — set `LLM_PROVIDER` |
 
 ### Smart Automation
 
@@ -97,10 +100,21 @@ npm start
 | **30+ Blocker Detection** | CAPTCHA, login walls, payment flows, OAuth, OTP, file uploads |
 | **Auto Login with Vault** | Encrypted credential storage, auto-fills on login pages |
 | **Multi-Step Login** | Handles email-first → password-next flows (Google, Coursera) |
-| **Sensitive Action Guard** | Pauses before clicking delete, purchase, checkout, pay |
+| **Sensitive Action Guard** | Blocks before delete/purchase/checkout/pay — explicit Approve / Skip / Take-over gate |
 | **Stuck Detection** | Detects when page hasn't changed, warns LLM to change approach |
 | **Failed Action Memory** | Tracks what failed, prevents LLM from repeating mistakes |
 | **Validation Error Detection** | Reads form errors, feeds to LLM for re-fill |
+
+### Agent Observability & Trust (v2.1)
+
+| Feature | Description |
+|---------|-------------|
+| **Stage Rail** | Live phase indicator — Navigating → Reading → Acting → Verifying |
+| **Streamed Partial Results** | Extracted data streams into a Results panel as it's gathered |
+| **Self-Correction Visibility** | Surfaces "that didn't work — trying a different approach" on failures/stuck pages |
+| **"What Changed" Summary** | Post-run recap of actions taken, pages visited, and key facts |
+| **Per-Action Confidence Gate** | Before irreversible clicks: Approve / I'll do it / Skip, with the step's risk + confidence |
+| **Run History + Re-run** | Past runs persisted to `~/.surfagent/runs.json`; one-click re-run |
 
 ### Context & Cost Management
 
@@ -125,6 +139,12 @@ npm start
 | **Editable URL Bar** | Type a URL and navigate directly |
 | **Keyboard Shortcuts** | Escape to hand back control |
 | **Reconnection Toast** | Notifies when WebSocket recovers |
+| **Command Palette** | ⌘/Ctrl+K to run any action or macro — keyboard-first |
+| **Instruction History** | ↑/↓ in the task input recalls previous instructions |
+| **Soft-Undo** | "Undo" toast restores a cleared chat |
+| **Offline / Disconnect Banner** | Always-visible recovery when the network or server drops |
+| **Accessibility** | Focus-trapped dialogs, skip-to-content, reduced-motion & reduced-transparency aware |
+| **Stall Signal** | "Still working…" when a step runs long, so silence never reads as a freeze |
 
 ---
 
@@ -219,6 +239,8 @@ Next time the agent hits LinkedIn login → auto-fills from vault → continues 
 ```
 SurfAgent/
 ├── cli.js                 Root orchestrator for npx usage
+├── CLAUDE.md              Project guide + UI/UX governance for AI agents
+├── docs/UX_SPEC.md        Canonical UX specification (v2.1)
 ├── backend/
 │   ├── server.js          WebSocket server — routes messages, manages lifecycle
 │   ├── agent.js           LLM agent loop — planning, execution, recovery
@@ -237,9 +259,14 @@ SurfAgent/
 │   │   └── AgentContext.tsx Global state management & WebSocket logic
 │   ├── src/components/
 │   │   ├── ChatPanel.tsx  Chat, steps, credentials, examples, copy, export
-│   │   └── BrowserView.tsx Interactive browser with click/scroll/type
+│   │   ├── BrowserView.tsx Interactive browser with click/scroll/type
+│   │   └── CommandPalette.tsx ⌘/Ctrl+K command palette
 │   ├── src/hooks/
-│   │   └── useWebSocket.ts Auto-reconnecting WebSocket with heartbeat
+│   │   ├── useWebSocket.ts Auto-reconnecting WebSocket with heartbeat
+│   │   ├── useFocusTrap.ts Modal focus trap + restore
+│   │   └── useOnlineStatus.ts Network reachability
+│   ├── src/lib/
+│   │   └── telemetry.ts   Pluggable interaction telemetry
 │   └── tailwind.config.ts Calm Intelligence design system
 ```
 
@@ -247,7 +274,7 @@ SurfAgent/
 
 ## Design System
 
-**Calm Intelligence v2** — designed for AI agent interfaces.
+**Calm Intelligence v2** — designed for AI agent interfaces. The full microinteraction, motion, state-machine, and accessibility spec lives in [`docs/UX_SPEC.md`](docs/UX_SPEC.md).
 
 | Token | Value | Usage |
 |-------|-------|-------|
@@ -269,8 +296,8 @@ Typography: **Inter** for UI, **JetBrains Mono** for logs/code. Animations: 150-
 |-------|-----------|
 | Frontend | Next.js 14, React 18, Tailwind CSS, TypeScript |
 | Backend | Node.js (ES Modules) |
-| Browser | Playwright (Chromium, headless) |
-| LLM | OpenAI GPT-4o / Anthropic Claude Sonnet |
+| Browser | Playwright (Chromium, headed) |
+| LLM | OpenAI GPT-4o · Anthropic Claude · DeepSeek (OpenAI-compatible) |
 | Communication | WebSocket with 30s heartbeat |
 | Streaming | JPEG screenshots at 2fps |
 | Encryption | AES-256-GCM (Node.js crypto) |

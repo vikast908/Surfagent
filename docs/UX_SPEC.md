@@ -355,6 +355,10 @@ Flag any dead end, silent load, missing recovery, or motion-only meaning. Output
 production quality, not demo."*
 
 ## 11. Changelog
+- **v2.1.1 (2026-06-14):** Added a **DeepSeek** provider (OpenAI-compatible, text-only) and a
+  page-state **`txt`** field (readable article prose) so text-only models can read content pages —
+  found via a live heavy task that flailed without it. Live-verified end-to-end on DeepSeek (a
+  6-step Wikipedia task that recovered two real failures via self-correction).
 - **v2.1 (2026-06-14):** Built the §9 agentic backlog end-to-end — stage rail, streamed partial
   results, self-correction, run summary, per-action confidence gate, run history + re-run. New
   backend events in `agent.js`/`server.js` (+ `runs.json` via `config.js`); client state in

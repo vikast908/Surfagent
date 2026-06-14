@@ -46,6 +46,16 @@ drift. Keep §10 (backlog) and §11 (changelog) current.
 Design lineage: `design.txt` ("Calm Intelligence v2") is the philosophical source; `docs/UX_SPEC.md`
 is its operational form.
 
+## Backend / LLM providers
+`LLM_PROVIDER` = `anthropic` | `openai` | `deepseek`. DeepSeek is OpenAI-compatible (custom
+`baseURL`, default `deepseek-chat`) and **text-only**, so visual grounding is auto-off for it.
+The agent loop (`backend/agent.js`) emits observability events the UI consumes: `stage`,
+`partial_result`, `self_correction`, `summary`, `confirm_action` (+ `action_decision` reply), and
+`run_history` (runs persisted to `~/.surfagent/runs.json`). Page state includes a `txt` field
+(readable article prose) — keep it populated so text-only models can read content pages. Secrets
+(`backend/.env`) are gitignored; never log credentials or send them to the LLM. Engineering/UX
+"strict standards" also live in `GEMINI.md`.
+
 ## Repo conventions
 - Scratch/working docs (`plan.md`, `resume.md`) are gitignored. `resume.md` is the running session
   log — append a dated entry at the top after meaningful work. Durable docs (`README.md`,
