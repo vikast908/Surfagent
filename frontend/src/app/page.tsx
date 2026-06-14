@@ -1,24 +1,37 @@
 "use client";
 
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import type { CSSProperties } from "react";
 import ChatPanel from "@/components/ChatPanel";
 import BrowserView from "@/components/BrowserView";
+import CommandPalette from "@/components/CommandPalette";
+import type { Command } from "@/components/CommandPalette";
+import { useFocusTrap } from "@/hooks/useFocusTrap";
+import { useOnlineStatus } from "@/hooks/useOnlineStatus";
 import { useAgent } from "@/context/AgentContext";
-import type { Confidence, AgentMemory } from "@/context/AgentContext";
+import type { Confidence, AgentMemory, AgentStage, AgentSummary, PartialResult, ConfirmActionRequest } from "@/context/AgentContext";
 
-// Toast notification component
-function Toast({ message, onDone }: { message: string; onDone: () => void }) {
+type ToastItem = { id: string; message: string; action?: { label: string; onClick: () => void } };
+
+// Toast notification — stacks (max 3), longer dwell when it carries an action (e.g. Undo).
+function Toast({ id, message, action, index, onDone }: ToastItem & { index: number; onDone: (id: string) => void }) {
   const [exiting, setExiting] = useState(false);
   useEffect(() => {
-    const t = setTimeout(() => setExiting(true), 2500);
-    const t2 = setTimeout(onDone, 2800);
+    const dwell = action ? 6000 : 2500;
+    const t = setTimeout(() => setExiting(true), dwell);
+    const t2 = setTimeout(() => onDone(id), dwell + 300);
     return () => { clearTimeout(t); clearTimeout(t2); };
-  }, [onDone]);
+  }, [id, action, onDone]);
   return (
-    <div role="status" aria-live="polite"
-      className={`fixed top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-lg bg-bg-elevated border border-border-subtle text-sm text-text-primary shadow-lg ${exiting ? "toast-exit" : "toast-enter"}`}>
-      {message}
+    <div role="status" aria-live="polite" style={{ top: 16 + index * 52 }}
+      className={`fixed left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 px-4 py-2 rounded-lg bg-bg-elevated border border-border-subtle text-sm text-text-primary shadow-lg ${exiting ? "toast-exit" : "toast-enter"}`}>
+      <span>{message}</span>
+      {action && (
+        <button onClick={() => { action.onClick(); setExiting(true); setTimeout(() => onDone(id), 200); }}
+          className="text-accent-text font-semibold hover:underline focus:outline-none focus-visible:underline">
+          {action.label}
+        </button>
+      )}
     </div>
   );
 }
@@ -29,6 +42,7 @@ function ConfirmDialog({ title, body, confirmLabel, danger, onConfirm, onCancel 
   onConfirm: () => void; onCancel: () => void;
 }) {
   const confirmRef = useRef<HTMLButtonElement>(null);
+  const trapRef = useFocusTrap<HTMLDivElement>(true);
   useEffect(() => {
     confirmRef.current?.focus();
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onCancel(); };
@@ -37,7 +51,7 @@ function ConfirmDialog({ title, body, confirmLabel, danger, onConfirm, onCancel 
   }, [onCancel]);
   return (
     <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/60" onClick={onCancel}>
-      <div role="alertdialog" aria-modal="true" aria-label={title} onClick={(e) => e.stopPropagation()}
+      <div ref={trapRef} role="alertdialog" aria-modal="true" aria-label={title} onClick={(e) => e.stopPropagation()}
         className="w-full max-w-sm bg-bg-surface border border-border-strong rounded-card shadow-2xl p-5 animate-slide-in">
         <h2 className="text-base font-semibold text-text-primary mb-1.5">{title}</h2>
         {body && <p className="text-sm text-text-secondary mb-4 leading-relaxed">{body}</p>}
@@ -52,6 +66,146 @@ function ConfirmDialog({ title, body, confirmLabel, danger, onConfirm, onCancel 
           </button>
         </div>
       </div>
+    </div>
+  );
+}
+
+// Stage rail — coarse "what is the agent doing now" indicator.
+const STAGES: { key: AgentStage; label: string }[] = [
+  { key: "navigating", label: "Navigating" },
+  { key: "reading", label: "Reading" },
+  { key: "acting", label: "Acting" },
+  { key: "verifying", label: "Verifying" },
+];
+function StageRail({ stage }: { stage: AgentStage | null }) {
+  if (!stage) return null;
+  const activeIdx = STAGES.findIndex((s) => s.key === stage);
+  return (
+    <div className="px-4 py-2 bg-bg-surface border-b border-border-subtle" role="status" aria-label={`Stage: ${stage}`}>
+      <div className="flex items-center gap-1.5">
+        {STAGES.map((s, i) => {
+          const active = i === activeIdx;
+          const done = i < activeIdx;
+          return (
+            <div key={s.key} className="flex items-center gap-1.5 flex-1 min-w-0 last:flex-none">
+              <span className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${active ? "bg-accent animate-pulse" : done ? "bg-success" : "bg-border-strong"}`} aria-hidden="true" />
+              <span className={`text-[10px] font-semibold uppercase tracking-wider truncate ${active ? "text-accent-text" : done ? "text-success" : "text-text-muted"}`}>{s.label}</span>
+              {i < STAGES.length - 1 && <span className={`h-px flex-1 ${done ? "bg-success/40" : "bg-border-subtle"}`} aria-hidden="true" />}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+// Per-action confidence gate — explicit Approve / I'll do it / Skip before irreversible steps.
+function ActionConfirmDialog({ req, onDecision }: { req: ConfirmActionRequest; onDecision: (d: "approve" | "skip" | "takeover") => void }) {
+  const trapRef = useFocusTrap<HTMLDivElement>(true);
+  const approveRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    approveRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onDecision("skip"); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onDecision]);
+  return (
+    <div className="fixed inset-0 z-[65] flex items-center justify-center p-4 bg-black/60">
+      <div ref={trapRef} role="alertdialog" aria-modal="true" aria-label="Confirm sensitive action"
+        className="w-full max-w-md bg-bg-surface border border-border-strong rounded-card shadow-2xl p-5 animate-slide-in">
+        <div className="flex items-start gap-2.5 mb-3">
+          <div className="w-7 h-7 rounded-full bg-warning/10 border border-warning/20 flex items-center justify-center flex-shrink-0 mt-0.5">
+            <svg aria-hidden="true" className="w-4 h-4 text-warning" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+            </svg>
+          </div>
+          <div>
+            <h2 className="text-base font-semibold text-text-primary">Confirm before continuing</h2>
+            <p className="text-sm text-text-secondary mt-0.5">The agent wants to <span className="font-semibold text-text-primary">{req.description}</span>.</p>
+          </div>
+        </div>
+        {req.risk && <p className="text-[12px] text-warning mb-1 pl-9"><span className="font-semibold">Risk:</span> {req.risk}</p>}
+        <p className="text-[11px] text-text-muted mb-4 pl-9">Agent confidence: {req.confidence}</p>
+        <div className="flex justify-end gap-2">
+          <button onClick={() => onDecision("skip")}
+            className="px-3.5 py-2 text-sm font-medium rounded-btn bg-bg-elevated text-text-secondary border border-border-strong hover:text-text-primary transition-colors">Skip</button>
+          <button onClick={() => onDecision("takeover")}
+            className="px-3.5 py-2 text-sm font-medium rounded-btn bg-warning/15 text-warning border border-warning/40 hover:bg-warning/25 transition-colors">I&apos;ll do it</button>
+          <button ref={approveRef} onClick={() => onDecision("approve")}
+            className="px-4 py-2 text-sm font-semibold rounded-btn bg-accent text-white hover:bg-accent-hover transition-colors">Approve</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Live agent insights — self-correction notice, streamed partial results, and the
+// post-run "what changed" summary. Collapsible; renders nothing when empty.
+function AgentInsights({ selfCorrection, partialResults, summary, running }: {
+  selfCorrection: string | null; partialResults: PartialResult[]; summary: AgentSummary | null; running: boolean;
+}) {
+  const [showResults, setShowResults] = useState(true);
+  const [showSummary, setShowSummary] = useState(true);
+  if (!selfCorrection && partialResults.length === 0 && !summary) return null;
+  return (
+    <div className="border-b border-border-subtle">
+      {selfCorrection && (
+        <div role="status" className="flex items-start gap-2 px-4 py-2 bg-warning/5 tint-solid-warning animate-slide-in">
+          <svg aria-hidden="true" className="w-3.5 h-3.5 text-warning animate-spin-slow mt-px flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+            <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+          </svg>
+          <span className="text-[11px] text-warning leading-snug"><span className="font-semibold">Adjusting:</span> {selfCorrection}</span>
+        </div>
+      )}
+      {partialResults.length > 0 && (
+        <div className="px-4 py-2.5 animate-slide-in">
+          <button onClick={() => setShowResults(!showResults)} aria-expanded={showResults} className="flex items-center gap-1.5 w-full text-left">
+            <span aria-hidden="true" className="text-text-muted">{showResults ? "▾" : "▸"}</span>
+            <span className="text-[11px] font-bold uppercase tracking-wider text-success">Results · {partialResults.length}</span>
+            <span className="ml-auto text-[10px] text-text-muted flex items-center gap-1">
+              {running && <span className="w-1.5 h-1.5 rounded-full bg-success animate-pulse" aria-hidden="true" />}
+              {running ? "Gathering…" : "Complete"}
+            </span>
+          </button>
+          {showResults && (
+            <div className="mt-2 space-y-1.5">
+              {partialResults.map((r, i) => (
+                <pre key={i} className="bg-bg text-text-secondary text-[11px] p-2 rounded border border-border-subtle overflow-x-auto whitespace-pre-wrap font-mono max-h-40">{r.data}</pre>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+      {summary && (
+        <div className="px-4 py-2.5 bg-bg-surface animate-slide-in">
+          <button onClick={() => setShowSummary(!showSummary)} aria-expanded={showSummary} className="flex items-center gap-1.5 w-full text-left">
+            <span aria-hidden="true" className="text-text-muted">{showSummary ? "▾" : "▸"}</span>
+            <span className="text-[11px] font-bold uppercase tracking-wider text-text-muted">What changed</span>
+          </button>
+          {showSummary && (
+            <div className="mt-2 space-y-2 pl-3">
+              {summary.actions.length > 0 && (
+                <div>
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-text-muted block mb-0.5">Actions taken</span>
+                  <ul className="space-y-0.5">
+                    {summary.actions.map((a, i) => (
+                      <li key={i} className="text-[11px] text-text-secondary leading-snug flex gap-1.5"><span aria-hidden="true" className="text-success flex-shrink-0">✓</span>{a}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {summary.pages.length > 0 && (
+                <div className="flex flex-wrap gap-1">
+                  {summary.pages.map((u, i) => {
+                    let h = u; try { h = new URL(u).hostname.replace("www.", ""); } catch { /* keep raw */ }
+                    return <span key={i} title={u} className="text-[10px] font-mono text-text-muted bg-bg-elevated rounded px-1.5 py-0.5 border border-border-subtle truncate max-w-[140px]">{h}</span>;
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -151,9 +305,11 @@ export default function Home() {
     messages, steps, screenshot, currentUrl, currentAction, agentStatus, isManualMode, currentGoal,
     credentialRequest, savedCredentials, macros, isConnected, connectionState, toast, setToast,
     soundEnabled, setSoundEnabled, theme, setTheme, currentPlan, confidence, memory,
+    isStalled, isRestarting,
+    stage, partialResults, selfCorrection, summary, runHistory, confirmAction, provideActionDecision,
     pendingTask, confirmPendingTask, cancelPendingTask, reconnect,
     tabs, activeTabIndex, elements, handleSwitchTab,
-    handleSendMessage, handleCredentialSubmit, handleClearChat, handlePause, handleResume,
+    handleSendMessage, handleCredentialSubmit, handleClearChat, undoClearChat, handlePause, handleResume,
     handleStop, handleToggleManual, handleHandBack, handleBrowserClick, handleBrowserScroll,
     handleBrowserType, handleBrowserKeyPress, handleNavigate, handleRestartBrowser,
     handleExportLog, handleVaultSave, handleVaultDelete, handleMacroSave, handleMacroDelete
@@ -161,6 +317,7 @@ export default function Home() {
 
   const [showSettings, setShowSettings] = useState(false);
   const [showMacros, setShowMacros] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
   const [showAddCred, setShowAddCred] = useState(false);
   const [showAddMacro, setShowAddMacro] = useState(false);
   const [newCredDomain, setNewCredDomain] = useState("");
@@ -174,6 +331,21 @@ export default function Home() {
   const [confirm, setConfirm] = useState<ConfirmState>(null);
   const isDragging = useRef(false);
   const chatWidthRef = useRef(460);
+
+  // Toast queue (max 3, stacked) + network reachability
+  const [toastStack, setToastStack] = useState<ToastItem[]>([]);
+  const toastIdRef = useRef(0);
+  const online = useOnlineStatus();
+  const pushToast = useCallback((message: string, action?: ToastItem["action"]) => {
+    toastIdRef.current += 1;
+    const id = `t${toastIdRef.current}`;
+    setToastStack((s) => [...s, { id, message, action }].slice(-3));
+  }, []);
+  const dismissToast = useCallback((id: string) => setToastStack((s) => s.filter((t) => t.id !== id)), []);
+  // Bridge the context's single-toast signal into the local stack.
+  useEffect(() => {
+    if (toast) { pushToast(toast); setToast(null); }
+  }, [toast, setToast, pushToast]);
 
   // Load persisted chat width
   useEffect(() => {
@@ -235,11 +407,32 @@ export default function Home() {
     if (messages.length === 0) { handleClearChat(); return; }
     requestConfirm({
       title: "Start a new chat?",
-      body: "This clears the current conversation and history. Export it first if you want a copy.",
+      body: "This clears the current conversation and history. You can undo right after, or export it first for a copy.",
       confirmLabel: "Clear & start new", danger: true,
-      onConfirm: () => { handleClearChat(); setConfirm(null); },
+      onConfirm: () => { handleClearChat(); setConfirm(null); pushToast("Chat cleared", { label: "Undo", onClick: undoClearChat }); },
     });
-  }, [messages.length, handleClearChat, requestConfirm]);
+  }, [messages.length, handleClearChat, requestConfirm, pushToast, undoClearChat]);
+
+  // ⌘/Ctrl+K command palette — every primary action, keyboard-first.
+  const isActive = agentStatus === "running" || agentStatus === "paused" || agentStatus === "takeover";
+  const commands = useMemo<Command[]>(() => {
+    const cmds: Command[] = [{ id: "new-chat", group: "Chat", label: "New chat", run: requestClearChat }];
+    if (messages.length > 0) cmds.push({ id: "export", group: "Chat", label: "Export session log", run: handleExportLog });
+    if (agentStatus === "running") cmds.push({ id: "pause", group: "Agent", label: "Pause", run: handlePause });
+    if (agentStatus === "paused" && !isManualMode) cmds.push({ id: "resume", group: "Agent", label: "Resume", run: handleResume });
+    if (isActive) cmds.push({ id: "stop", group: "Agent", label: "Stop task", run: handleStop });
+    cmds.push(isManualMode
+      ? { id: "handback", group: "Agent", label: "Hand control back to agent", hint: "Esc", run: handleHandBack }
+      : { id: "takeover", group: "Agent", label: "Take control of the browser", run: handleToggleManual });
+    cmds.push({ id: "settings", group: "Open", label: "Settings", run: () => { setShowSettings(true); setShowMacros(false); setShowHistory(false); } });
+    cmds.push({ id: "macros", group: "Open", label: "Macros", run: () => { setShowMacros(true); setShowSettings(false); setShowHistory(false); } });
+    cmds.push({ id: "history", group: "Open", label: "Run history", run: () => { setShowHistory(true); setShowMacros(false); setShowSettings(false); } });
+    cmds.push({ id: "theme", group: "Prefs", label: theme === "dark" ? "Switch to light theme" : "Switch to dark theme", run: () => setTheme(theme === "dark" ? "light" : "dark") });
+    if (connectionState === "disconnected") cmds.push({ id: "reconnect", group: "System", label: "Reconnect", run: reconnect });
+    macros.forEach((m) => cmds.push({ id: `macro-${m.id}`, group: "Run macro", label: m.title, run: () => handleSendMessage(m.prompt) }));
+    return cmds;
+  }, [messages.length, agentStatus, isManualMode, isActive, theme, connectionState, macros,
+      requestClearChat, handleExportLog, handlePause, handleResume, handleStop, handleHandBack, handleToggleManual, setTheme, reconnect, handleSendMessage]);
 
   const statusLabel = isManualMode ? "Manual" :
     connectionState === "reconnecting" ? "Reconnecting..." :
@@ -255,13 +448,29 @@ export default function Home() {
   const chatPanelStyle = { "--chatw": `${chatWidth}px` } as CSSProperties;
 
   return (
-    <div className="h-[100dvh] flex flex-col lg:flex-row bg-bg overflow-hidden">
-      {toast && <Toast message={toast} onDone={() => setToast(null)} />}
+    <div className="h-[100dvh] flex flex-col bg-bg overflow-hidden">
+      <a href="#main-content" className="skip-link">Skip to content</a>
+
+      {toastStack.map((t, i) => (
+        <Toast key={t.id} id={t.id} message={t.message} action={t.action} index={i} onDone={dismissToast} />
+      ))}
+
+      <CommandPalette commands={commands} />
 
       {/* Visually-hidden live region: announces agent state to screen readers */}
       <div aria-live="polite" className="sr-only">
         {statusLabel}{currentAction ? `. ${currentAction}` : ""}
       </div>
+
+      {/* Global connection / offline banner — never a silent dead end */}
+      {(connectionState === "disconnected" || !online) && (
+        <div role="alert" className="flex items-center justify-center gap-3 px-4 py-1.5 bg-error/15 tint-solid-error border-b border-error/30 text-xs font-medium text-error">
+          <span>{!online ? "You're offline — check your network connection." : "Disconnected from the agent server."}</span>
+          {online && connectionState === "disconnected" && (
+            <button onClick={reconnect} className="font-semibold underline hover:no-underline focus:outline-none focus-visible:no-underline">Reconnect</button>
+          )}
+        </div>
+      )}
 
       {confirm && (
         <ConfirmDialog title={confirm.title} body={confirm.body} confirmLabel={confirm.confirmLabel} danger={confirm.danger}
@@ -277,6 +486,12 @@ export default function Home() {
           onConfirm={confirmPendingTask} onCancel={cancelPendingTask} />
       )}
 
+      {/* Per-action confidence gate — explicit approval before irreversible steps */}
+      {confirmAction && (
+        <ActionConfirmDialog req={confirmAction} onDecision={provideActionDecision} />
+      )}
+
+      <div id="main-content" tabIndex={-1} className="flex-1 flex flex-col lg:flex-row min-h-0 focus:outline-none">
       {/* Left — Chat (resizable on desktop, full-width pane on mobile) */}
       <div style={chatPanelStyle}
         className={`${mobileView === "chat" ? "flex" : "hidden"} lg:flex w-full lg:w-[var(--chatw)] flex-1 min-h-0 lg:flex-none lg:flex-shrink-0 bg-bg-surface flex-col relative z-10 lg:border-r border-border-subtle lg:shadow-[2px_0_15px_rgba(0,0,0,0.2)]`}>
@@ -298,8 +513,17 @@ export default function Home() {
               + New
             </button>
 
+            {/* History toggle */}
+            <button onClick={() => { setShowHistory(!showHistory); setShowMacros(false); setShowSettings(false); }}
+              aria-label="Run history" aria-expanded={showHistory} aria-pressed={showHistory}
+              className={`p-2 rounded border transition-colors min-h-[32px] min-w-[32px] flex items-center justify-center ${showHistory ? "bg-accent/10 text-accent-text border-accent/40" : "bg-transparent text-text-secondary border-border-strong hover:bg-bg-elevated hover:text-text-primary"}`}>
+              <svg aria-hidden="true" className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+            </button>
+
             {/* Macros toggle */}
-            <button onClick={() => { setShowMacros(!showMacros); setShowSettings(false); }}
+            <button onClick={() => { setShowMacros(!showMacros); setShowSettings(false); setShowHistory(false); }}
               aria-label="Saved macros" aria-expanded={showMacros} aria-pressed={showMacros}
               className={`p-2 rounded border transition-colors min-h-[32px] min-w-[32px] flex items-center justify-center ${showMacros ? "bg-accent/10 text-accent-text border-accent/40" : "bg-transparent text-text-secondary border-border-strong hover:bg-bg-elevated hover:text-text-primary"}`}>
               <svg aria-hidden="true" className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
@@ -308,7 +532,7 @@ export default function Home() {
             </button>
 
             {/* Settings toggle */}
-            <button onClick={() => { setShowSettings(!showSettings); setShowMacros(false); }}
+            <button onClick={() => { setShowSettings(!showSettings); setShowMacros(false); setShowHistory(false); }}
               aria-label="Settings" aria-expanded={showSettings} aria-pressed={showSettings}
               className={`p-2 rounded border transition-colors min-h-[32px] min-w-[32px] flex items-center justify-center ${showSettings ? "bg-accent/10 text-accent-text border-accent/40" : "bg-transparent text-text-secondary border-border-strong hover:bg-bg-elevated hover:text-text-primary"}`}>
               <svg aria-hidden="true" className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
@@ -336,6 +560,39 @@ export default function Home() {
 
         {/* Cognitive layers — Plan / Confidence / Memory */}
         <CognitivePanel plan={currentPlan} confidence={confidence} memory={memory} />
+
+        {/* Stage rail — what the agent is doing right now */}
+        {agentStatus === "running" && <StageRail stage={stage} />}
+
+        {/* Live insights — self-correction, streamed partial results, what-changed summary */}
+        <AgentInsights selfCorrection={selfCorrection} partialResults={partialResults} summary={summary} running={agentStatus === "running"} />
+
+        {/* Run history panel */}
+        {showHistory && (
+          <div className="px-4 py-3 border-b border-border-subtle bg-bg-elevated/30 space-y-2 animate-slide-in">
+            <span className="text-sm font-semibold text-text-primary">Run history</span>
+            <p className="text-[11px] text-text-muted -mt-1">Past tasks. Re-run any with one click.</p>
+            {runHistory.length === 0 ? (
+              <p className="text-xs text-text-muted">No past runs yet. Completed tasks show up here.</p>
+            ) : (
+              [...runHistory].reverse().map((r) => (
+                <div key={r.id} className="flex items-start gap-2 bg-bg-elevated rounded-md px-3 py-2 border border-border-subtle">
+                  <span className={`w-2 h-2 rounded-full mt-1.5 flex-shrink-0 ${r.outcome === "completed" ? "bg-success" : r.outcome === "error" ? "bg-error" : "bg-text-muted"}`} aria-hidden="true" />
+                  <div className="flex-1 min-w-0">
+                    <p className="text-xs text-text-primary font-medium line-clamp-2">{r.instruction}</p>
+                    <p className="text-[10px] text-text-muted capitalize">{r.outcome || "—"} · {r.steps.length} steps</p>
+                  </div>
+                  <button onClick={() => { handleSendMessage(r.instruction); setShowHistory(false); }} aria-label={`Re-run: ${r.instruction}`}
+                    className="p-2 rounded bg-accent/10 text-accent-text border border-accent/30 hover:bg-accent/20 transition-colors min-h-[32px] min-w-[32px] flex items-center justify-center">
+                    <svg aria-hidden="true" className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                    </svg>
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+        )}
 
         {/* Macros panel */}
         {showMacros && (
@@ -521,6 +778,7 @@ export default function Home() {
             elements={elements || []}
             isConnected={isConnected} connectionState={connectionState}
             currentAction={currentAction} agentStatus={agentStatus} isManualMode={isManualMode}
+            isStalled={isStalled} isRestarting={isRestarting}
             onBrowserClick={handleBrowserClick} onBrowserScroll={handleBrowserScroll} onBrowserType={handleBrowserType} onBrowserKeyPress={handleBrowserKeyPress}
             onToggleManual={handleToggleManual} onHandBack={handleHandBack} onNavigate={handleNavigate}
             onSwitchTab={handleSwitchTab} onReconnect={reconnect}
@@ -540,6 +798,7 @@ export default function Home() {
           Browser{agentStatus === "running" ? " ●" : ""}
         </button>
       </nav>
+      </div>
     </div>
   );
 }

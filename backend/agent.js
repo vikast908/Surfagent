@@ -138,7 +138,7 @@ The screenshot is for understanding; the page state is the source of truth for s
 The page state uses compressed encoding to minimize tokens:
 - t=title, u=url, pt=page type (S=search, L=login, C=checkout, J=job, A=application, F=form)
 - el=visible elements, off=offscreen elements, a11y=accessibility tree
-- sel=select dropdowns, vis=visible text, fl=flags, err=validation errors
+- sel=select dropdowns, vis=visible text, txt=readable main-content text (article paragraphs — use this to read/summarize page prose), fl=flags, err=validation errors
 - scroll=scroll position, ph=page height, vh=viewport height, tabs=tab count
 - unchanged=N means N elements same as last step (only new elements in el)
 
@@ -332,21 +332,27 @@ ERROR RECOVERY:
 - If stuck → return needs_user with explanation.`;
 
 export class Agent {
-  constructor({ provider, apiKey, model, vision }) {
+  constructor({ provider, apiKey, model, vision, baseURL }) {
     this.provider = provider;
-    if (provider === "openai") {
-      this.client = new OpenAI({ apiKey });
-      this.model = model || "gpt-4o";
+    // OpenAI-compatible providers (OpenAI itself + DeepSeek — https://api-docs.deepseek.com)
+    // share the OpenAI SDK and the _callOpenAI code path; only baseURL/model differ.
+    this.apiFormat = (provider === "openai" || provider === "deepseek") ? "openai" : "anthropic";
+    if (this.apiFormat === "openai") {
+      this.client = new OpenAI({ apiKey, ...(baseURL ? { baseURL } : {}) });
+      this.model = model || (provider === "deepseek" ? "deepseek-chat" : "gpt-4o");
     } else {
       this.client = new Anthropic({ apiKey });
       this.model = model || "claude-sonnet-4-20250514";
     }
     // Visual grounding — feed the page screenshot to the (multimodal) model so it
-    // can SEE the page, not just the text/a11y state. Both default models support it.
+    // can SEE the page, not just the text/a11y state. DeepSeek chat models are
+    // text-only, so vision is forced off for them upstream (server.js).
     this.vision = vision !== false;
     this._pendingImage = null; // current-turn screenshot, attached at call time only
+    // tiktoken only knows OpenAI model names — map unknown models (claude, deepseek) to gpt-4o.
+    const tkModel = /claude|deepseek/.test(this.model) ? "gpt-4o" : this.model;
     try {
-      this._tokenizer = encodingForModel(this.model.includes("claude") ? "gpt-4o" : this.model);
+      this._tokenizer = encodingForModel(tkModel);
     } catch {
       this._tokenizer = encodingForModel("gpt-4o");
     }
@@ -361,6 +367,9 @@ export class Agent {
     this._goalDriftWarned = false;
     this._lastPageState = null;
     this._stuckCount = 0;
+    this._actionLog = [];                 // human-readable successful actions (for the "what changed" summary)
+    this._decision = null;                // pending per-action confirmation decision
+    this._stuckCorrectionEmitted = false; // dedupe self-correction notices per stuck streak
     // Surfaced "Memory layer" — what the agent has seen/learned (sent to the UI)
     this._memory = { pagesVisited: [], keyFacts: [] };
     // Context window management
@@ -386,6 +395,9 @@ export class Agent {
     this._goalDriftWarned = false;
     this._lastPageState = null;
     this._stuckCount = 0;
+    this._actionLog = [];
+    this._decision = null;
+    this._stuckCorrectionEmitted = false;
     this._taskLedger = null;
     this._memory = { pagesVisited: [], keyFacts: [] };
   }
@@ -410,6 +422,17 @@ export class Agent {
   pause() { this.paused = true; }
   resume() { this.paused = false; }
   stop() { this.stopped = true; }
+
+  // Per-action confirmation gate — the UI resolves these via provideDecision().
+  provideDecision(d) { this._decision = d; }
+  async awaitDecision() {
+    this._decision = null;
+    while (this._decision == null && !this.stopped) {
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    const d = this._decision; this._decision = null;
+    return this.stopped ? "skip" : d;
+  }
 
   async waitWhilePaused() {
     while (this.paused && !this.stopped) {
@@ -630,7 +653,7 @@ export class Agent {
 
     let text;
     try {
-      if (this.provider === "openai") {
+      if (this.apiFormat === "openai") {
         text = await this._callOpenAI();
       } else {
         text = await this._callAnthropic();
@@ -720,9 +743,15 @@ export class Agent {
   // ─── Agent loop ────────────────────────────────────────────────────
 
   async run(taskInstruction, browser, callbacks) {
-    const { onAction, onThinking, onMessage, onStatus, onError, onCaptcha, onLoginDetected, onConfidence, onMemory, logger } = callbacks;
+    const { onAction, onThinking, onMessage, onStatus, onError, onCaptcha, onLoginDetected, onConfidence, onMemory, onStage, onSelfCorrect, onPartial, onSummary, onConfirmAction, logger } = callbacks;
     this.reset();
     const emitMemory = () => { if (onMemory) onMemory(this._memorySnapshot()); };
+    const emitStage = (s) => { if (onStage) onStage(s); };
+    const buildSummary = () => ({
+      actions: this._actionLog.slice(-15),
+      pages: this._memory.pagesVisited.slice(-8),
+      facts: this._memory.keyFacts.slice(-8),
+    });
 
     onStatus("running");
     onMessage(`Starting task: "${taskInstruction}" [${this.provider}/${this.model}]`);
@@ -737,6 +766,7 @@ export class Agent {
 
       step++;
       onThinking(`Planning step ${step}...`);
+      emitStage("reading");
 
       // ── Blocker detection ──────────────────────────────────────
       const blocker = await browser.detectBlockers();
@@ -792,6 +822,7 @@ export class Agent {
         this._stuckCount++;
       } else {
         this._stuckCount = 0;
+        this._stuckCorrectionEmitted = false;
       }
       this._lastPageState = currentState;
       this._recordPage(currentState.url);
@@ -815,6 +846,10 @@ export class Agent {
       if (this._stuckCount >= 2) {
         extraContext += `\nWARNING: Page hasn't changed in ${this._stuckCount} steps. Try a different approach — scroll, click something else, or navigate to a different page.`;
         if (logger) logger.logMeta("stuck_detected", `Page unchanged for ${this._stuckCount} steps at ${currentState.url}`);
+        if (onSelfCorrect && !this._stuckCorrectionEmitted) {
+          onSelfCorrect({ reason: `The page hasn't changed in ${this._stuckCount} steps — trying a different approach.` });
+          this._stuckCorrectionEmitted = true;
+        }
       }
 
       // Goal drift
@@ -886,7 +921,9 @@ export class Agent {
           const extractedData = action.params?.data || "No data extracted";
           onAction("extract_data", "done", `Extracted Data: ${extractedData.slice(0, 50)}...`);
           onMessage(`**Extracted Data:**\n\`\`\`json\n${extractedData}\n\`\`\``);
+          if (onPartial) onPartial({ data: extractedData, url: browser.getUrl() });
           if (logger) logger.logAction("extract_data", extractedData);
+          this._actionLog.push(`Extracted data from ${browser.getUrl()}`);
           this._recordFact(`Extracted data from ${browser.getUrl()}`);
           emitMemory();
           continue;
@@ -912,6 +949,7 @@ export class Agent {
           }
           this._recordFact(`Completed: ${action.params?.summary || "task"}`);
           emitMemory();
+          if (onSummary) onSummary(buildSummary());
           onMessage(action.params?.summary || "Task completed.");
           onStatus("completed");
           return;
@@ -998,22 +1036,59 @@ export class Agent {
           break;
         }
 
-        // Sensitive action confirmation — pause for user-critical operations
+        // Sensitive action gate — explicit user approval before irreversible clicks.
         const sensitivePatterns = ["delete", "remove", "purchase", "buy now", "place order", "confirm order", "pay ", "checkout"];
         if (action.type === "click" && action.params?.text) {
           const clickText = action.params.text.toLowerCase();
           if (sensitivePatterns.some((p) => clickText.includes(p))) {
-            onAction("confirmation", "running", `Sensitive action: Click "${action.params.text}" — switching to manual control for confirmation`);
-            onMessage(`About to click "${action.params.text}" — this looks like a sensitive action. Please confirm by clicking it manually, then Hand Back.`);
-            if (onCaptcha) await onCaptcha();
-            await this.waitWhilePaused();
-            if (this.stopped) break;
-            break;
+            if (onConfirmAction) {
+              emitStage("verifying");
+              const riskNote = (planObj.risk && String(planObj.risk).toLowerCase() !== "none")
+                ? String(planObj.risk)
+                : "This looks irreversible (e.g. purchase, delete, or submit).";
+              onConfirmAction({ description: `Click "${action.params.text}"`, risk: riskNote, confidence: planObj.confidence || "low" });
+              onMessage(`Waiting for your decision on a sensitive action: click "${action.params.text}".`);
+              const decision = await this.awaitDecision();
+              if (this.stopped) break;
+              if (decision === "approve") {
+                emitStage("acting");
+                onAction(action.type, "running", formatAction(action));
+                const { result, error } = await browser.executeWithMetrics(action);
+                if (error) {
+                  onAction(action.type, "failed", `Failed: ${error.message}`);
+                  this._failedActions.push(`${formatAction(action)} → ${error.message}`);
+                  if (onSelfCorrect) onSelfCorrect({ reason: `Approved action failed (${error.message}).` });
+                } else {
+                  onAction(action.type, "done", result);
+                  this._actionLog.push(`Approved & ${formatAction(action)}`);
+                  await new Promise((r) => setTimeout(r, 300));
+                }
+                continue;
+              } else if (decision === "takeover") {
+                onMessage(`Please complete "${action.params.text}" manually, then click Hand Back.`);
+                if (onCaptcha) await onCaptcha();
+                await this.waitWhilePaused();
+                if (this.stopped) break;
+                break;
+              } else {
+                onAction("confirmation", "done", `Skipped "${action.params.text}" per your choice`);
+                this._failedActions.push(`User skipped sensitive action: ${action.params.text}`);
+                continue;
+              }
+            } else {
+              onAction("confirmation", "running", `Sensitive action: Click "${action.params.text}" — switching to manual control for confirmation`);
+              onMessage(`About to click "${action.params.text}" — this looks like a sensitive action. Please confirm by clicking it manually, then Hand Back.`);
+              if (onCaptcha) await onCaptcha();
+              await this.waitWhilePaused();
+              if (this.stopped) break;
+              break;
+            }
           }
         }
 
         // Execute action with timeout + metrics tracking
         const desc = formatAction(action);
+        emitStage(stageForAction(action.type));
         onAction(action.type, "running", desc);
 
         const { result, error, metrics } = await browser.executeWithMetrics(action);
@@ -1023,6 +1098,7 @@ export class Agent {
           const errDesc = `${desc} → ${error.message}`;
           onAction(action.type, "failed", `Failed: ${error.message}`);
           this._failedActions.push(errDesc);
+          if (onSelfCorrect) onSelfCorrect({ reason: `"${desc}" didn't work (${error.message}). Trying a different approach.` });
           if (logger) logger.logActionError(desc, error, browser.getUrl());
 
           if (error.message.toLowerCase().includes("redirect loop")) {
@@ -1036,10 +1112,12 @@ export class Agent {
           }
         } else {
           onAction(action.type, "done", result);
+          this._actionLog.push(desc);
           if (logger) logger.logActionResult(action.type, "done", `${result} [${metrics.duration}ms]`);
           await new Promise((r) => setTimeout(r, 300));
 
           // Post-action blocker check
+          emitStage("verifying");
           const post = await browser.detectBlockers();
           if (post?.needsTakeover) {
             onAction(post.type, "running", `${post.type}: ${post.signal}`);
@@ -1061,10 +1139,19 @@ export class Agent {
       onMessage("Task stopped by user.");
       onStatus("idle");
     } else {
+      if (onSummary) onSummary(buildSummary());
       onMessage("Reached maximum steps. Task may be incomplete.");
       onStatus("completed");
     }
   }
+}
+
+// Coarse phase for the UI "stage rail" — maps each action type to a stage.
+function stageForAction(type) {
+  if (["goto", "switch_tab", "wait_for_network", "set_viewport"].includes(type)) return "navigating";
+  if (["extract_data", "check_validation", "wait"].includes(type)) return "reading";
+  if (type === "done") return "verifying";
+  return "acting";
 }
 
 function formatAction(action) {

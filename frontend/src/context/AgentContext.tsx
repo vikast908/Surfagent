@@ -3,6 +3,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef, ReactNode } from "react";
 import { ChatMessage, StepEntry, SavedCredential } from "@/components/ChatPanel";
 import { useWebSocket } from "@/hooks/useWebSocket";
+import { track, T } from "@/lib/telemetry";
 
 export type AgentStatus = "idle" | "running" | "paused" | "error" | "completed" | "takeover";
 
@@ -25,6 +26,13 @@ export interface InteractiveElement {
 export type Theme = "dark" | "light";
 export interface Confidence { level: "high" | "medium" | "low" | string; risk: string; }
 export interface AgentMemory { pagesVisited: string[]; keyFacts: string[]; }
+export type AgentStage = "navigating" | "reading" | "acting" | "verifying";
+export interface AgentSummary { actions: string[]; pages: string[]; facts: string[]; }
+export interface PartialResult { data: string; url?: string }
+export interface ConfirmActionRequest { description: string; risk: string; confidence: string; }
+export interface RunStep { action: string; status: string; detail: string; }
+export interface RunRecord { id: string; instruction: string; startedAt: string; endedAt: string | null; outcome: string | null; steps: RunStep[]; summary: AgentSummary | null; }
+export type ActionDecision = "approve" | "skip" | "takeover";
 
 interface AgentContextType {
   messages: ChatMessage[];
@@ -52,6 +60,15 @@ interface AgentContextType {
   currentPlan: string;
   confidence: Confidence | null;
   memory: AgentMemory | null;
+  isStalled: boolean;
+  isRestarting: boolean;
+  stage: AgentStage | null;
+  partialResults: PartialResult[];
+  selfCorrection: string | null;
+  summary: AgentSummary | null;
+  runHistory: RunRecord[];
+  confirmAction: ConfirmActionRequest | null;
+  provideActionDecision: (decision: ActionDecision) => void;
   pendingTask: string | null;
   confirmPendingTask: () => void;
   cancelPendingTask: () => void;
@@ -59,6 +76,7 @@ interface AgentContextType {
   handleSendMessage: (content: string) => void;
   handleCredentialSubmit: (creds: Record<string, string>) => void;
   handleClearChat: () => void;
+  undoClearChat: () => void;
   handlePause: () => void;
   handleResume: () => void;
   handleStop: () => void;
@@ -158,10 +176,23 @@ export function AgentProvider({ children }: { children: ReactNode }) {
   const [confidence, setConfidence] = useState<Confidence | null>(null);
   const [memory, setMemory] = useState<AgentMemory | null>(null);
   const [pendingTask, setPendingTask] = useState<string | null>(null);
+  const [isStalled, setIsStalled] = useState(false);
+  const [isRestarting, setIsRestarting] = useState(false);
+  const [stage, setStage] = useState<AgentStage | null>(null);
+  const [partialResults, setPartialResults] = useState<PartialResult[]>([]);
+  const [selfCorrection, setSelfCorrection] = useState<string | null>(null);
+  const [summary, setSummary] = useState<AgentSummary | null>(null);
+  const [runHistory, setRunHistory] = useState<RunRecord[]>([]);
+  const [confirmAction, setConfirmAction] = useState<ConfirmActionRequest | null>(null);
+  const selfCorrectTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const lastActivityRef = useRef<number>(0);
+  const stalledRef = useRef(false);
+  const clearedBufferRef = useRef<ChatMessage[] | null>(null);
   const prevConnectionRef = useRef<string>("connecting");
 
   const wsUrl = process.env.NEXT_PUBLIC_WS_URL || "ws://localhost:8080";
   const { isConnected, connectionState, send, on, reconnect } = useWebSocket(wsUrl);
+  const handleReconnect = useCallback(() => { track(T.reconnect); reconnect(); }, [reconnect]);
 
   // Sound preference — persisted, read by WebSocket callbacks via a ref.
   useEffect(() => {
@@ -191,8 +222,13 @@ export function AgentProvider({ children }: { children: ReactNode }) {
   useEffect(() => { if (messages.length > 0) saveMessages(messages); }, [messages]);
 
   useEffect(() => {
-    if (prevConnectionRef.current === "reconnecting" && connectionState === "connected") {
+    const prev = prevConnectionRef.current;
+    if (prev === "reconnecting" && connectionState === "connected") {
       setToast("Reconnected");
+      track(T.connectionRestored);
+    }
+    if (prev !== "disconnected" && connectionState === "disconnected") {
+      track(T.connectionLost);
     }
     prevConnectionRef.current = connectionState;
   }, [connectionState]);
@@ -205,14 +241,17 @@ export function AgentProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    on("screenshot", (data: Record<string, unknown>) => { 
-      setScreenshot(data.image as string); 
+    on("screenshot", (data: Record<string, unknown>) => {
+      lastActivityRef.current = Date.now();
+      setIsRestarting(false);
+      setScreenshot(data.image as string);
       setCurrentUrl(data.url as string); 
       if (data.tabs) setTabs(data.tabs as TabInfo[]);
       if (typeof data.activeTabIndex === "number") setActiveTabIndex(data.activeTabIndex);
       if (data.elements) setElements(data.elements as InteractiveElement[]);
     });
     on("agent_message", (data: Record<string, unknown>) => {
+      lastActivityRef.current = Date.now();
       const currentSteps = stepsRef.current;
       const content = data.content as string;
       // Route the per-step plan into the Plan layer instead of the chat stream.
@@ -230,6 +269,7 @@ export function AgentProvider({ children }: { children: ReactNode }) {
       }
     });
     on("action", (data: Record<string, unknown>) => {
+      lastActivityRef.current = Date.now();
       const label = (data.detail as string) || (data.action as string);
       const status = data.status as StepEntry["status"];
       if (status === "done" && soundEnabledRef.current) playTickSound();
@@ -253,18 +293,20 @@ export function AgentProvider({ children }: { children: ReactNode }) {
       setAgentStatus(status);
       if (status === "completed" || status === "error" || status === "idle") {
         setCurrentAction(""); setIsManualMode(false); setCurrentPlan(""); setConfidence(null);
+        setStage(null); setConfirmAction(null); setSelfCorrection(null);
         setSteps((prev) => {
           const next = prev.map((s) => s.status === "running" ? { ...s, status: status === "error" ? "failed" as const : "done" as const } : s);
           stepsRef.current = next;
           return next;
         });
-        if (status === "completed") { if (soundEnabledRef.current) playNotificationSound(); setToast("Task completed"); }
-        if (status === "error") { if (soundEnabledRef.current) playNotificationSound(); setToast("Task failed"); }
+        if (status === "completed") { if (soundEnabledRef.current) playNotificationSound(); setToast("Task completed"); track(T.taskComplete); }
+        if (status === "error") { if (soundEnabledRef.current) playNotificationSound(); setToast("Task failed"); track(T.taskError); }
         if (status !== "idle") setCurrentGoal("");
       }
     });
     on("error", (data: Record<string, unknown>) => addErrorMessage(data.message as string));
     on("thinking", (data: Record<string, unknown>) => {
+      lastActivityRef.current = Date.now();
       const content = data.content as string;
       setCurrentAction(content);
       setSteps((prev) => {
@@ -298,6 +340,39 @@ export function AgentProvider({ children }: { children: ReactNode }) {
         keyFacts: (data.keyFacts as string[]) || [],
       });
     });
+    on("stage", (data: Record<string, unknown>) => {
+      lastActivityRef.current = Date.now();
+      setStage((data.stage as AgentStage) || null);
+    });
+    on("self_correction", (data: Record<string, unknown>) => {
+      lastActivityRef.current = Date.now();
+      setSelfCorrection((data.reason as string) || null);
+      if (selfCorrectTimer.current) clearTimeout(selfCorrectTimer.current);
+      selfCorrectTimer.current = setTimeout(() => setSelfCorrection(null), 6000);
+      track(T.selfCorrection);
+    });
+    on("partial_result", (data: Record<string, unknown>) => {
+      lastActivityRef.current = Date.now();
+      setPartialResults((prev) => [...prev, { data: data.data as string, url: data.url as string | undefined }]);
+    });
+    on("summary", (data: Record<string, unknown>) => {
+      setSummary({
+        actions: (data.actions as string[]) || [],
+        pages: (data.pages as string[]) || [],
+        facts: (data.facts as string[]) || [],
+      });
+    });
+    on("run_history", (data: Record<string, unknown>) => {
+      setRunHistory((data.runs as RunRecord[]) || []);
+    });
+    on("confirm_action", (data: Record<string, unknown>) => {
+      setConfirmAction({
+        description: data.description as string,
+        risk: (data.risk as string) || "",
+        confidence: (data.confidence as string) || "low",
+      });
+      track(T.confirmActionShown);
+    });
   }, [on, addAgentMessage, addErrorMessage]);
 
   useEffect(() => {
@@ -307,12 +382,34 @@ export function AgentProvider({ children }: { children: ReactNode }) {
     }
   }, [isConnected, send]);
 
+  // Latency threshold — if the agent goes quiet mid-run (no screenshot/step/message
+  // for 12s), surface "still working" so silence never reads as a freeze.
+  useEffect(() => {
+    if (agentStatus !== "running" || isManualMode) {
+      stalledRef.current = false; setIsStalled(false); return;
+    }
+    lastActivityRef.current = Date.now();
+    stalledRef.current = false; setIsStalled(false);
+    const STALL_MS = 12000;
+    const iv = setInterval(() => {
+      const idle = Date.now() - lastActivityRef.current;
+      const stalled = idle > STALL_MS;
+      if (stalled !== stalledRef.current) {
+        stalledRef.current = stalled;
+        setIsStalled(stalled);
+        if (stalled) track(T.taskStall, { idleMs: idle });
+      }
+    }, 2000);
+    return () => clearInterval(iv);
+  }, [agentStatus, isManualMode]);
+
   const dispatchTask = useCallback((content: string, replacing: boolean) => {
     if (replacing) send("control", { action: "stop" });
     setSteps([]); stepsRef.current = []; setIsManualMode(false); setCurrentGoal(content); setCredentialRequest(null);
     setCurrentPlan(""); setConfidence(null); setMemory(null);
+    setStage(null); setPartialResults([]); setSummary(null); setSelfCorrection(null); setConfirmAction(null);
     setMessages((prev) => [...prev, { id: genId(), role: "user", content, timestamp: new Date() }]);
-    const fire = () => { send("task", { instruction: content }); setAgentStatus("running"); setCurrentAction("Starting task..."); };
+    const fire = () => { send("task", { instruction: content }); setAgentStatus("running"); setCurrentAction("Starting task..."); lastActivityRef.current = Date.now(); track(T.taskSubmit, { replacing }); };
     // Only delay when we just told the backend to stop a running task.
     if (replacing) setTimeout(fire, 300); else fire();
   }, [send]);
@@ -325,36 +422,58 @@ export function AgentProvider({ children }: { children: ReactNode }) {
   }, [agentStatus, dispatchTask]);
 
   const confirmPendingTask = useCallback(() => {
-    if (pendingTask) { dispatchTask(pendingTask, true); setPendingTask(null); }
+    if (pendingTask) { track(T.taskReplaceConfirm); dispatchTask(pendingTask, true); setPendingTask(null); }
   }, [pendingTask, dispatchTask]);
   const cancelPendingTask = useCallback(() => setPendingTask(null), []);
+
+  const provideActionDecision = useCallback((decision: ActionDecision) => {
+    send("action_decision", { decision });
+    setConfirmAction(null);
+    track(T.actionDecision, { decision });
+  }, [send]);
 
   const handleCredentialSubmit = useCallback((creds: Record<string, string>) => {
     send("credentials", creds); setCredentialRequest(null);
     addAgentMessage("Credentials received. Filling the form...");
+    track(T.credentialSubmit);
   }, [send, addAgentMessage]);
 
   const handleClearChat = useCallback(() => {
-    setMessages([]); setSteps([]); stepsRef.current = []; setCurrentAction(""); setCurrentGoal(""); setCredentialRequest(null);
+    setMessages((prev) => { clearedBufferRef.current = prev.length ? prev : null; return []; });
+    setSteps([]); stepsRef.current = []; setCurrentAction(""); setCurrentGoal(""); setCredentialRequest(null);
     setCurrentPlan(""); setConfidence(null); setMemory(null);
-    localStorage.removeItem("surfagent_messages");
+    setStage(null); setPartialResults([]); setSummary(null); setSelfCorrection(null); setConfirmAction(null);
+    try { localStorage.removeItem("surfagent_messages"); } catch { /* ignore */ }
+    track(T.clearChat);
   }, []);
 
-  const handlePause = useCallback(() => { send("control", { action: "pause" }); setAgentStatus("paused"); }, [send]);
-  const handleResume = useCallback(() => { send("control", { action: "resume" }); setIsManualMode(false); setAgentStatus("running"); }, [send]);
-  const handleStop = useCallback(() => { send("control", { action: "stop" }); setAgentStatus("idle"); setCurrentAction(""); setSteps([]); stepsRef.current = []; setIsManualMode(false); setCurrentGoal(""); setCredentialRequest(null); setCurrentPlan(""); setConfidence(null); }, [send]);
-  const handleToggleManual = useCallback(() => { send("control", { action: "takeover" }); setIsManualMode(true); setAgentStatus("takeover"); setCurrentAction("Manual control"); }, [send]);
-  const handleHandBack = useCallback(() => { send("control", { action: "handback" }); setIsManualMode(false); setAgentStatus("running"); }, [send]);
-  const handleBrowserClick = useCallback((x: number, y: number) => send("browser_action", { action: "click", x, y }), [send]);
+  // Soft-undo — restore the snapshot taken at clear time (paired with the "Undo" toast).
+  const undoClearChat = useCallback(() => {
+    const buf = clearedBufferRef.current;
+    if (!buf || buf.length === 0) return;
+    setMessages(buf);
+    saveMessages(buf);
+    clearedBufferRef.current = null;
+    track(T.clearChatUndo);
+  }, []);
+
+  const handlePause = useCallback(() => { send("control", { action: "pause" }); setAgentStatus("paused"); track(T.pause); }, [send]);
+  const handleResume = useCallback(() => { send("control", { action: "resume" }); setIsManualMode(false); setAgentStatus("running"); track(T.resume); }, [send]);
+  const handleStop = useCallback(() => { send("control", { action: "stop" }); setAgentStatus("idle"); setCurrentAction(""); setSteps([]); stepsRef.current = []; setIsManualMode(false); setCurrentGoal(""); setCredentialRequest(null); setCurrentPlan(""); setConfidence(null); setStage(null); setConfirmAction(null); setSelfCorrection(null); setPartialResults([]); setSummary(null); track(T.stop); }, [send]);
+  const handleToggleManual = useCallback(() => { send("control", { action: "takeover" }); setIsManualMode(true); setAgentStatus("takeover"); setCurrentAction("Manual control"); track(T.takeover); }, [send]);
+  const handleHandBack = useCallback(() => { send("control", { action: "handback" }); setIsManualMode(false); setAgentStatus("running"); track(T.handback); }, [send]);
+  const handleBrowserClick = useCallback((x: number, y: number) => { send("browser_action", { action: "click", x, y }); track(T.manualClick); }, [send]);
   const handleBrowserScroll = useCallback((deltaY: number) => send("browser_action", { action: "scroll", deltaY }), [send]);
   const handleBrowserType = useCallback((text: string) => send("browser_action", { action: "type", text }), [send]);
   const handleBrowserKeyPress = useCallback((key: string) => send("browser_action", { action: "press", key }), [send]);
-  const handleNavigate = useCallback((url: string) => send("browser_action", { action: "navigate", url }), [send]);
+  const handleNavigate = useCallback((url: string) => { send("browser_action", { action: "navigate", url }); track(T.navigate); }, [send]);
   const handleSwitchTab = useCallback((index: number) => {
-    send("browser_action", { action: "switch_tab", index });
+    send("browser_action", { action: "switch_tab", index }); track(T.switchTab);
   }, [send]);
 
-  const handleRestartBrowser = useCallback(() => { send("control", { action: "restart_browser" }); setAgentStatus("idle"); setScreenshot(null); setCurrentUrl(""); setCurrentAction(""); setSteps([]); setIsManualMode(false); setCurrentGoal(""); setCredentialRequest(null); setCurrentPlan(""); setConfidence(null); setMemory(null); }, [send]);
+  // Restart keeps the last frame frozen (dimmed by BrowserView) until a fresh
+  // screenshot arrives — never blank the workspace (perceived-performance rule).
+  const handleRestartBrowser = useCallback(() => { send("control", { action: "restart_browser" }); setIsRestarting(true); setAgentStatus("idle"); setCurrentAction(""); setSteps([]); stepsRef.current = []; setIsManualMode(false); setCurrentGoal(""); setCredentialRequest(null); setCurrentPlan(""); setConfidence(null); setMemory(null); setStage(null); setPartialResults([]); setSummary(null); setSelfCorrection(null); setConfirmAction(null); track(T.restartBrowser); }, [send]);
 
   const handleExportLog = useCallback(() => {
     const data = { messages, goal: currentGoal, timestamp: new Date().toISOString() };
@@ -362,6 +481,7 @@ export function AgentProvider({ children }: { children: ReactNode }) {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a"); a.href = url; a.download = `surfagent-session-${Date.now()}.json`; a.click();
     URL.revokeObjectURL(url);
+    track(T.exportLog, { count: messages.length });
   }, [messages, currentGoal]);
 
   const handleVaultSave = useCallback((domain: string, user: string, pass: string, editingId: string | null) => {
@@ -396,8 +516,10 @@ export function AgentProvider({ children }: { children: ReactNode }) {
     messages, steps, screenshot, currentUrl, tabs, activeTabIndex, elements, currentAction, agentStatus, isManualMode, currentGoal,
     credentialRequest, savedCredentials, macros, isConnected, connectionState, toast, setToast,
     soundEnabled, setSoundEnabled, theme, setTheme, currentPlan, confidence, memory,
-    pendingTask, confirmPendingTask, cancelPendingTask, reconnect,
-    handleSendMessage, handleCredentialSubmit, handleClearChat, handlePause, handleResume,
+    isStalled, isRestarting,
+    stage, partialResults, selfCorrection, summary, runHistory, confirmAction, provideActionDecision,
+    pendingTask, confirmPendingTask, cancelPendingTask, reconnect: handleReconnect,
+    handleSendMessage, handleCredentialSubmit, handleClearChat, undoClearChat, handlePause, handleResume,
     handleStop, handleToggleManual, handleHandBack, handleBrowserClick, handleBrowserScroll,
     handleBrowserType, handleBrowserKeyPress, handleNavigate, handleSwitchTab, handleRestartBrowser,
     handleExportLog, handleVaultSave, handleVaultDelete, handleMacroSave, handleMacroDelete, 

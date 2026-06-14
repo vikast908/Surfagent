@@ -1,0 +1,55 @@
+# SurfAgent — project guide for Claude
+
+SurfAgent is an AI browser agent (Manus-style): a Next.js client (`frontend/`) drives a
+Playwright-backed Node agent (`backend/`) over a WebSocket, streaming live screenshots while the
+user supervises, takes over, and hands back.
+
+## UI / UX work — READ THIS FIRST (non-negotiable)
+
+**`docs/UX_SPEC.md` (v2) is the canonical UX specification and the default UX operating system for
+this project. Any change to the interface — new component, restyle, new interaction, animation, copy
+— MUST conform to it.**
+
+**Workflow (audit-plan-first):** for any redesign / audit / critique / spec, FIRST produce a short
+**UX Audit Plan** (what you'll analyze, areas, deliverables, assumptions, missing info), then **wait
+for explicit approval** before producing the redesign. Don't start deliverables immediately.
+
+Before touching UI:
+1. Read `docs/UX_SPEC.md`: the operating standard + the relevant journey (§3) + the action's state
+   coverage (§4.6).
+2. Specify every interaction across the **20 dimensions** (trigger · intent · response · feedback ·
+   motion · loading · success · failure · recovery · undo · empty · offline/degraded · permission ·
+   latency thresholds · accessibility · keyboard/focus · pointer/hover/pressed · mobile · telemetry ·
+   wait/retry/cancel/switch/return-later). If an interaction isn't catalogued, add it **before** code.
+3. **Motion** only from §5 tokens + the §5.3 animation table; every new animation needs a row naming
+   its purpose (orient / confirm / hierarchy / explain change / reduce latency / build trust /
+   comprehension). No purpose → no animation. Honor the reject list.
+4. **Color** encodes state only (§3 / tokens in `globals.css` — never hardcode). **Reduced motion AND
+   reduced transparency** are release gates (end-state correct at 0ms / without translucency).
+   **Destructive/irreversible** → trapped `ConfirmDialog`; in-flight task never silently replaced;
+   provide an **undo** or recovery for every destructive op. Secrets never enter logs/telemetry.
+5. A control is "done" only when all §4.6 states + keyboard + accessible name are covered.
+6. **Proactively** flag missing states, missing recovery, dead ends, silent loads, motion-only
+   meaning, accessibility gaps, trust issues, and cognitive-load problems — even if not asked.
+   Optimize for production quality, not demo quality.
+
+Core non-negotiables: never leave the user wondering what happened · never show silent loading ·
+never trap in a dead end · never jump the UI without explanation · never hide recovery · never use
+decorative-only motion · every action gets immediate feedback · every long process shows progress +
+meaning · every failure preserves momentum + offers recovery · every AI action is observable,
+controllable, explainable.
+
+Telemetry: instrument telemetry-worthy moments via `lib/telemetry.ts` (`track()` + the `T` event
+names). When code and the spec disagree, fix one or the other **in the same PR** — never let them
+drift. Keep §10 (backlog) and §11 (changelog) current.
+
+Design lineage: `design.txt` ("Calm Intelligence v2") is the philosophical source; `docs/UX_SPEC.md`
+is its operational form.
+
+## Repo conventions
+- Scratch/working docs (`plan.md`, `resume.md`) are gitignored. `resume.md` is the running session
+  log — append a dated entry at the top after meaningful work. Durable docs (`README.md`,
+  `docs/UX_SPEC.md`, `design.txt`, this file) stay tracked.
+- Frontend tokens live in `frontend/src/app/globals.css` (CSS vars) + `tailwind.config.ts`. Never
+  hardcode colors/radii — use the tokens.
+```
