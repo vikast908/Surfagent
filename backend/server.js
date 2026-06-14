@@ -3,7 +3,7 @@ import { BrowserManager } from "./browser.js";
 import { Agent } from "./agent.js";
 import { Logger } from "./logger.js";
 import { CredentialVault } from "./vault.js";
-import { MACROS_FILE } from "./config.js";
+import { MACROS_FILE, RUNS_FILE } from "./config.js";
 import fs from "fs";
 import dotenv from "dotenv";
 
@@ -22,27 +22,58 @@ function saveMacros(macros) {
   } catch { /* ignore */ }
 }
 
+// Run history — a timeline of past task runs (for the "History" panel + replay).
+function loadRuns() {
+  try {
+    if (fs.existsSync(RUNS_FILE)) return JSON.parse(fs.readFileSync(RUNS_FILE, "utf-8"));
+  } catch { /* ignore */ }
+  return [];
+}
+function saveRuns(runs) {
+  try {
+    fs.writeFileSync(RUNS_FILE, JSON.stringify(runs.slice(-30), null, 2));
+  } catch { /* ignore */ }
+}
+
 dotenv.config();
 
 const PORT = parseInt(process.env.PORT || "8080", 10);
 const LLM_PROVIDER = (process.env.LLM_PROVIDER || "anthropic").toLowerCase();
 
-const API_KEY =
-  LLM_PROVIDER === "openai"
-    ? process.env.OPENAI_API_KEY
-    : process.env.ANTHROPIC_API_KEY;
+// Per-provider credentials + endpoint. DeepSeek is OpenAI-compatible
+// (https://api-docs.deepseek.com): same SDK, custom baseURL, text-only models.
+let API_KEY, LLM_BASE_URL, DEFAULT_MODEL, defaultVision, ENV_KEY_NAME;
+if (LLM_PROVIDER === "deepseek") {
+  API_KEY = process.env.DEEPSEEK_API_KEY || process.env.OPENAI_API_KEY;
+  LLM_BASE_URL = process.env.LLM_BASE_URL || "https://api.deepseek.com";
+  DEFAULT_MODEL = "deepseek-chat";
+  defaultVision = "off"; // deepseek-chat / deepseek-reasoner are text-only — no image input
+  ENV_KEY_NAME = "DEEPSEEK_API_KEY";
+} else if (LLM_PROVIDER === "openai") {
+  API_KEY = process.env.OPENAI_API_KEY;
+  LLM_BASE_URL = process.env.LLM_BASE_URL || undefined;
+  DEFAULT_MODEL = "gpt-4o";
+  defaultVision = "on";
+  ENV_KEY_NAME = "OPENAI_API_KEY";
+} else {
+  API_KEY = process.env.ANTHROPIC_API_KEY;
+  LLM_BASE_URL = undefined;
+  DEFAULT_MODEL = undefined; // Agent picks its Claude default
+  defaultVision = "on";
+  ENV_KEY_NAME = "ANTHROPIC_API_KEY";
+}
 
 if (!API_KEY || API_KEY.startsWith("your-")) {
-  console.error(
-    `ERROR: Set ${LLM_PROVIDER === "openai" ? "OPENAI_API_KEY" : "ANTHROPIC_API_KEY"} in backend/.env`
-  );
+  console.error(`ERROR: Set ${ENV_KEY_NAME} in backend/.env`);
   process.exit(1);
 }
 
-// Visual grounding on by default; set LLM_VISION=off to run text-only (cheaper, but blind).
-const LLM_VISION = (process.env.LLM_VISION || "on").toLowerCase() !== "off";
+const LLM_MODEL = process.env.LLM_MODEL || DEFAULT_MODEL;
+// Visual grounding: explicit LLM_VISION wins; otherwise the provider default
+// (anthropic/openai = on, deepseek = off since its chat models can't see images).
+const LLM_VISION = (process.env.LLM_VISION || defaultVision).toLowerCase() !== "off";
 
-const agentOpts = { provider: LLM_PROVIDER, apiKey: API_KEY, vision: LLM_VISION };
+const agentOpts = { provider: LLM_PROVIDER, apiKey: API_KEY, baseURL: LLM_BASE_URL, model: LLM_MODEL, vision: LLM_VISION };
 
 const WS_AUTH_TOKEN = process.env.WS_AUTH_TOKEN || "surfagent_dev_token_2026";
 
@@ -71,6 +102,7 @@ async function init() {
   await browser.launch();
   console.log(`[Server] Browser launched`);
   console.log(`[Server] LLM provider: ${LLM_PROVIDER}`);
+  console.log(`[Server] Model: ${LLM_MODEL || "(provider default)"}${LLM_BASE_URL ? ` @ ${LLM_BASE_URL}` : ""}`);
   console.log(`[Server] Visual grounding: ${LLM_VISION ? "on" : "off"}`);
   console.log(`[Server] WebSocket server running on ws://localhost:${PORT}`);
 }
@@ -100,6 +132,7 @@ wss.on("connection", (ws) => {
   ensureStreaming();
 
   send("status", { status: currentTaskRunning ? "running" : "idle" });
+  send("run_history", { runs: loadRuns() });
 
   ws.on("message", async (raw) => {
     let msg;
@@ -113,6 +146,16 @@ wss.on("connection", (ws) => {
     switch (msg.type) {
       case "ping": {
         send("pong", {});
+        break;
+      }
+
+      // ── Run history + per-action decisions ────────────────────
+      case "run_history": {
+        send("run_history", { runs: loadRuns() });
+        break;
+      }
+      case "action_decision": {
+        agent.provideDecision(msg.decision);
         break;
       }
 
@@ -175,12 +218,27 @@ wss.on("connection", (ws) => {
         ensureStreaming();
         logger.startSession(instruction);
 
+        const runRecord = {
+          id: Math.random().toString(36).slice(2, 10),
+          instruction,
+          startedAt: new Date().toISOString(),
+          endedAt: null,
+          outcome: null,
+          steps: [],
+          summary: null,
+        };
+        let lastStatus = "running";
+
         try {
           await agent.run(instruction, browser, {
             onAction: (action, status, detail) => {
               send("action", { action, status, detail });
               if (status === "running") logger.logAction(action, detail);
               else logger.logActionResult(action, status, detail);
+              if ((status === "done" || status === "failed") && detail) {
+                runRecord.steps.push({ action, status, detail: String(detail).slice(0, 160) });
+                if (runRecord.steps.length > 60) runRecord.steps = runRecord.steps.slice(-60);
+              }
             },
             onThinking: (content) => {
               send("thinking", { content });
@@ -189,6 +247,7 @@ wss.on("connection", (ws) => {
               send("agent_message", { content });
             },
             onStatus: (status) => {
+              lastStatus = status;
               send("status", { status });
               logger.logStatus(status);
               if (status === "completed") logger.endSession("completed", "Task finished successfully");
@@ -202,6 +261,22 @@ wss.on("connection", (ws) => {
             },
             onMemory: (data) => {
               send("memory", data);
+            },
+            onStage: (stage) => {
+              send("stage", { stage });
+            },
+            onSelfCorrect: (data) => {
+              send("self_correction", data);
+            },
+            onPartial: (data) => {
+              send("partial_result", data);
+            },
+            onSummary: (data) => {
+              runRecord.summary = data;
+              send("summary", data);
+            },
+            onConfirmAction: (data) => {
+              send("confirm_action", data);
             },
             onCaptcha: async () => {
               agent.pause();
@@ -244,8 +319,15 @@ wss.on("connection", (ws) => {
           send("error", { message: err.message });
           send("status", { status: "error" });
           logger.endSession("error", err.message);
+          lastStatus = "error";
         } finally {
           currentTaskRunning = false;
+          runRecord.endedAt = new Date().toISOString();
+          runRecord.outcome = lastStatus;
+          const runs = loadRuns();
+          runs.push(runRecord);
+          saveRuns(runs);
+          send("run_history", { runs: loadRuns() });
         }
 
         break;

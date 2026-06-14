@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef, useEffect, memo } from "react";
+import { useState, useRef, useEffect, useMemo, memo } from "react";
 
 export interface StepEntry {
   id: string;
@@ -190,8 +190,12 @@ export default function ChatPanel({
 }: ChatPanelProps) {
   const [input, setInput] = useState("");
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [histIdx, setHistIdx] = useState(-1); // -1 = not browsing history
   const endRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  // Prior instructions, newest last — recalled with ↑/↓ from the input (terminal/Linear pattern).
+  const userMsgs = useMemo(() => messages.filter((m) => m.role === "user").map((m) => m.content), [messages]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -202,6 +206,26 @@ export default function ChatPanel({
     if (!input.trim() || !isConnected) return;
     onSendMessage(input.trim());
     setInput("");
+    setHistIdx(-1);
+  };
+
+  // ↑/↓ walks the instruction history when the field is empty or already browsing,
+  // without hijacking normal cursor movement while editing.
+  const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "ArrowUp") {
+      if (userMsgs.length === 0) return;
+      if (input !== "" && histIdx === -1) return;
+      e.preventDefault();
+      const next = histIdx === -1 ? userMsgs.length - 1 : Math.max(0, histIdx - 1);
+      setHistIdx(next);
+      setInput(userMsgs[next]);
+    } else if (e.key === "ArrowDown") {
+      if (histIdx === -1) return;
+      e.preventDefault();
+      const next = histIdx + 1;
+      if (next >= userMsgs.length) { setHistIdx(-1); setInput(""); }
+      else { setHistIdx(next); setInput(userMsgs[next]); }
+    }
   };
 
   const copyMessage = (id: string, content: string) => {
@@ -370,8 +394,9 @@ export default function ChatPanel({
             ref={inputRef}
             type="text"
             value={input}
-            onChange={(e) => setInput(e.target.value)}
-            placeholder={!isConnected ? "Connecting..." : "What should I do?"}
+            onChange={(e) => { setInput(e.target.value); setHistIdx(-1); }}
+            onKeyDown={handleInputKeyDown}
+            placeholder={!isConnected ? "Connecting..." : "What should I do?  (↑ for history)"}
             disabled={!isConnected}
             className="w-full bg-bg-elevated text-text-primary text-sm rounded-card px-4 py-3.5 pr-20 border border-border-strong focus:outline-none focus:border-accent focus:ring-2 focus:ring-accent/40 placeholder:text-text-muted disabled:opacity-40 transition-all duration-150"
           />

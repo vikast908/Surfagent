@@ -1178,6 +1178,28 @@ export class BrowserManager {
         const mainEl = document.querySelector("main,[role='main'],#content,.content,article");
         const vis = (mainEl || document.body)?.innerText?.slice(0, 250) || "";
 
+        // Readable main-content text — paragraphs/headings/list items from the primary
+        // content region, so the model can actually read & summarize prose. Interactive-
+        // element extraction alone misses article bodies (the text-only failure mode).
+        const readableText = () => {
+          const root =
+            document.querySelector("#mw-content-text .mw-parser-output") || // Wikipedia article body
+            document.querySelector("article, [role='main'], main, #content, .content") ||
+            document.body;
+          if (!root) return "";
+          const parts = [];
+          let total = 0;
+          for (const n of root.querySelectorAll("p, h1, h2, h3, li, blockquote")) {
+            const tx = (n.innerText || "").replace(/\s+/g, " ").trim();
+            if (tx.length < 2) continue;
+            parts.push(tx);
+            total += tx.length + 1;
+            if (total > 3000) break;
+          }
+          return parts.join("\n").slice(0, 3000);
+        };
+        const txt = readableText();
+
         // Page type detection — single char codes
         let pt = "?";
         const ul = url.toLowerCase();
@@ -1219,6 +1241,7 @@ export class BrowserManager {
             off: offscreen.slice(0, 20),
             sel: sels,
             vis: vis.slice(0, 200),
+            txt,
             fl,
             err: errs.slice(0, 3),
             auth, pay,
