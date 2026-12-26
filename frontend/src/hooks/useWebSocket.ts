@@ -25,18 +25,23 @@ async function pairWith(code: string) {
 }
 
 // The code in the opened link works once, so it is read once and removed from the address bar.
-let linkPairing: Promise<void> | null = null;
-function pairFromLink() {
+function takeLinkCode() {
   const code = new URLSearchParams(window.location.hash.slice(1)).get("pair");
-  if (code) {
-    window.history.replaceState(null, "", window.location.pathname + window.location.search);
-    linkPairing = pairWith(code).catch(() => {});
-  }
-  return linkPairing ?? Promise.resolve();
+  if (code) window.history.replaceState(null, "", window.location.pathname + window.location.search);
+  return code;
+}
+
+// Kept outside the hook because React runs effects twice in development.
+let linkPairing: Promise<string> | null = null;
+function pairFromLink() {
+  const code = takeLinkCode();
+  if (code) linkPairing = pairWith(code).then(() => "", (err: Error) => err.message);
+  return linkPairing ?? Promise.resolve("");
 }
 
 export function useWebSocket(onMessage: (message: ServerMessage) => void) {
   const [connectionState, setConnectionState] = useState<ConnectionState>("connecting");
+  const [pairError, setPairError] = useState("");
   const socketRef = useRef<WebSocket | null>(null);
   const waitersRef = useRef(new Map<string, Waiter>());
   const retryTimerRef = useRef<ReturnType<typeof setTimeout>>();
@@ -103,7 +108,11 @@ export function useWebSocket(onMessage: (message: ServerMessage) => void) {
   useEffect(() => {
     let cancelled = false;
     const waiters = waitersRef.current;
-    pairFromLink().then(() => { if (!cancelled) connect(); });
+    pairFromLink().then((error) => {
+      if (cancelled) return;
+      setPairError(error);
+      connect();
+    });
     return () => {
       cancelled = true;
       clearTimeout(retryTimerRef.current);
@@ -135,9 +144,24 @@ export function useWebSocket(onMessage: (message: ServerMessage) => void) {
   }, [connect]);
 
   const pair = useCallback(async (code: string) => {
-    await pairWith(code);
-    reconnect();
+    setPairError("");
+    try {
+      await pairWith(code);
+      reconnect();
+    } catch (err) {
+      setPairError((err as Error).message);
+    }
   }, [reconnect]);
 
-  return { connectionState, request, reconnect, pair };
+  // A link pasted into a tab that is already open only changes the hash.
+  useEffect(() => {
+    const onHashChange = () => {
+      const code = takeLinkCode();
+      if (code && socketRef.current?.readyState !== WebSocket.OPEN) void pair(code);
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, [pair]);
+
+  return { connectionState, request, reconnect, pair, pairError };
 }

@@ -43,7 +43,7 @@ function useAgentState() {
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [theme, setTheme] = useState<Theme>("dark");
 
-  const { connectionState, request, reconnect, pair } = useWebSocket(useCallback((message: ServerMessage) => {
+  const { connectionState, request, reconnect, pair, pairError } = useWebSocket(useCallback((message: ServerMessage) => {
     switch (message.type) {
       case "snapshot":
         dispatch(message);
@@ -205,11 +205,11 @@ function useAgentState() {
 
   return useMemo(() => ({
     run, messages, frame, browser, history, macros, logins, notice, setNotice, busy, isActive, isManualMode, isStalled,
-    connectionState, isConnected, reconnect, pair, request, soundEnabled, setSoundEnabled, theme, setTheme,
+    connectionState, isConnected, reconnect, pair, pairError, request, soundEnabled, setSoundEnabled, theme, setTheme,
     startTask, control, sendInput, decide, submitLogin, chooseLogin, clearChat, undoClearChat, exportChat,
   }), [
     run, messages, frame, browser, history, macros, logins, notice, busy, isActive, isManualMode, isStalled,
-    connectionState, isConnected, reconnect, pair, request, soundEnabled, theme,
+    connectionState, isConnected, reconnect, pair, pairError, request, soundEnabled, theme,
     startTask, control, sendInput, decide, submitLogin, chooseLogin, clearChat, undoClearChat, exportChat,
   ]);
 }

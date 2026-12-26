@@ -179,7 +179,12 @@ export default function BrowserView({ frame, browserState, connectionState, run,
         )}
         {frame && fit && isManualMode && usable && frame.elements.map((target, index) => (
           <button key={index} type="button" aria-label={`Click ${target.text}`}
-            onClick={(e) => { e.stopPropagation(); if (e.detail === 0) clickTarget(target); else clickAt(e); }}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (e.detail === 0) clickTarget(target); else clickAt(e);
+              // The clicked field is in the page, so typing has to go there next.
+              surfaceRef.current?.focus({ preventScroll: true });
+            }}
             className="absolute cursor-crosshair"
             style={{
               left: fit.left + target.bbox.x * fit.scale, top: fit.top + target.bbox.y * fit.scale,

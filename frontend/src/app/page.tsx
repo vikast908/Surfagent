@@ -159,7 +159,7 @@ export default function Home() {
     return list;
   }, [isConnected, status, isActive, isManualMode, hasMessages, theme, connectionState, macroItems, control, askToRestart, exportChat, askToClear, setTheme, reconnect, runMacro]);
 
-  if (connectionState === "unpaired") return <PairingScreen onPair={agent.pair} />;
+  if (connectionState === "unpaired") return <PairingScreen onPair={agent.pair} error={agent.pairError} />;
 
   const connectionLabel = { connecting: "Connecting", reconnecting: "Reconnecting", disconnected: "Disconnected", connected: "Ready" }[connectionState];
   const badge = !isConnected
