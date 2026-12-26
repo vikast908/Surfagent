@@ -358,8 +358,12 @@ test("a task can be stopped from the chat on a phone", async () => {
   await button("Hand back").waitFor();
   assert.equal((await button("Stop").boundingBox()).x, before.x, "Stop moved when control changed");
   await button("Chat").click();
+  // The chat can still show that the previous test's task was stopped.
+  const stopped = page.getByText("Task stopped.");
+  const earlier = await stopped.count();
   await button("Stop").click();
-  await page.getByText("Task stopped.").waitFor({ state: "attached" });
+  await stopped.nth(earlier).waitFor({ state: "attached" });
+  assert.equal((await finished("first")).status, "stopped");
 });
 
 test("manual control on a phone: the page is shown, a finger scrolls it, and a drag isn't a click", async () => {
@@ -550,7 +554,7 @@ test("manual control: clicks land where aimed, local fields keep their keys, Esc
   await page.keyboard.press("Escape");
   await button("Take control").waitFor();
   await button("Stop").click();
-  await page.getByText("Task stopped.").waitFor();
+  assert.equal((await finished("open the shop")).status, "stopped");
 });
 
 test("replacing asks first, then runs only the new task", async () => {
