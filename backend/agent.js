@@ -1,6 +1,13 @@
+import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import Anthropic from "@anthropic-ai/sdk";
 import OpenAI from "openai";
 import { encodingForModel } from "js-tiktoken";
+import { isSensitiveTarget } from "./browser.js";
+import { agentActionError } from "./protocol.js";
+
+const MAX_STEPS = 30;
+const MAX_EMPTY_PLANS = 3;
 
 const BROWSER_TOOLS = [
   {
@@ -56,6 +63,7 @@ const BROWSER_TOOLS = [
                   width: { type: "number" },
                   height: { type: "number" },
                   summary: { type: "string" },
+                  outcome: { type: "string", enum: ["completed", "incomplete"], description: "For done: incomplete if any part of the task could not be finished." },
                   reason: { type: "string" },
                   data: { type: "string" }
                 }
@@ -69,6 +77,8 @@ const BROWSER_TOOLS = [
     }
   }
 ];
+
+const ACTION_TYPES = new Set(BROWSER_TOOLS[0].input_schema.properties.actions.items.properties.type.enum);
 
 const OPENAI_TOOLS = BROWSER_TOOLS.map(t => ({
   type: "function",
@@ -140,15 +150,14 @@ The page state uses compressed encoding to minimize tokens:
 - el=visible elements, off=offscreen elements, a11y=accessibility tree
 - sel=select dropdowns, vis=visible text, txt=readable main-content text (article paragraphs — use this to read/summarize page prose), fl=flags, err=validation errors
 - scroll=scroll position, ph=page height, vh=viewport height, tabs=tab count
-- unchanged=N means N elements same as last step (only new elements in el)
 
 ### Element Encoding
 Elements use compressed format: type "label" [flags]
 - btn "Sign In" [submit] = button with text "Sign In", type submit
 - link "Jobs" [/jobs/] = link with text "Jobs", href /jobs/
 - in "Search" [search,req] = input with placeholder "Search", type search, required
-- sel "Country" [v="US"] = select with value "US"
-- Flags: off=disabled, req=required, chk=checked, v="..."=current value
+- sel "Country" = select; current value is in the sel list as cur="US"
+- Flags: off=disabled, req=required, chk=checked, filled=already has a value (values are never shown)
 
 ### Accessibility Tree (a11y — PREFERRED for element selection)
 Format: [role] "name" value="..." [disabled] [checked] [expanded]
@@ -309,7 +318,7 @@ PAYMENT FLOWS:
 LOADING / ASYNC:
 - meta.isLoading tells you if the page is still loading. If true, use wait_for_network before acting.
 - After form submission, use wait_for_network to ensure the response loaded.
-- For debounced search inputs, use type_slowly with waitAfter: 1500.
+- For debounced search inputs, use type_slowly.
 
 INFINITE SCROLL:
 - Check meta.scrollPosition and meta.pageHeight. If scrollPosition + viewportHeight < pageHeight, there's more content below.
@@ -356,19 +365,23 @@ export class Agent {
     } catch {
       this._tokenizer = encodingForModel("gpt-4o");
     }
+    this._abort = new AbortController();
+    this._waiters = [];
+    this._pendingActionId = null;
+    this._resolveDecision = null;
     this.conversationHistory = [];
     this.paused = false;
     this.stopped = false;
     this.stepUrls = [];
     // Session memory
     this._failedActions = [];
-    this._blockerCount = 0;
+    this._blockerVisits = new Map();
+    this._loginHintGiven = false;
     this._loginAttemptedUrls = new Set();
     this._goalDriftWarned = false;
     this._lastPageState = null;
     this._stuckCount = 0;
     this._actionLog = [];                 // human-readable successful actions (for the "what changed" summary)
-    this._decision = null;                // pending per-action confirmation decision
     this._stuckCorrectionEmitted = false; // dedupe self-correction notices per stuck streak
     // Surfaced "Memory layer" — what the agent has seen/learned (sent to the UI)
     this._memory = { pagesVisited: [], keyFacts: [] };
@@ -386,25 +399,25 @@ export class Agent {
 
   reset() {
     this.conversationHistory = [];
-    this.paused = false;
-    this.stopped = false;
     this.stepUrls = [];
     this._failedActions = [];
-    this._blockerCount = 0;
+    this._blockerVisits = new Map();
+    this._loginHintGiven = false;
     this._loginAttemptedUrls = new Set();
     this._goalDriftWarned = false;
     this._lastPageState = null;
     this._stuckCount = 0;
     this._actionLog = [];
-    this._decision = null;
     this._stuckCorrectionEmitted = false;
     this._taskLedger = null;
     this._memory = { pagesVisited: [], keyFacts: [] };
   }
 
   // ─── Surfaced memory (UI "Memory layer") ───────────────────────────
-  _recordPage(url) {
-    if (!url) return;
+  // Query strings can carry tokens and form values, so only the page is kept.
+  _recordPage(address) {
+    const url = address.split(/[?#]/)[0];
+    if (!/^https?:/.test(url)) return;
     if (!this._memory.pagesVisited.includes(url)) {
       this._memory.pagesVisited.push(url);
       if (this._memory.pagesVisited.length > 12) this._memory.pagesVisited = this._memory.pagesVisited.slice(-12);
@@ -420,23 +433,42 @@ export class Agent {
   }
 
   pause() { this.paused = true; }
-  resume() { this.paused = false; }
-  stop() { this.stopped = true; }
+  resume() { this.paused = false; this._wake(); }
+  stop() {
+    this.stopped = true;
+    this._abort.abort();
+    this._wake();
+    this._resolveDecision?.("skip");
+  }
 
-  // Per-action confirmation gate — the UI resolves these via provideDecision().
-  provideDecision(d) { this._decision = d; }
-  async awaitDecision() {
-    this._decision = null;
-    while (this._decision == null && !this.stopped) {
-      await new Promise((r) => setTimeout(r, 150));
-    }
-    const d = this._decision; this._decision = null;
-    return this.stopped ? "skip" : d;
+  _wake() {
+    for (const wake of this._waiters.splice(0)) wake();
+  }
+
+  // Resolves after ms, or immediately once the run is stopped.
+  _delay(ms) {
+    if (this.stopped) return Promise.resolve();
+    return delay(ms, undefined, { signal: this._abort.signal }).catch(() => {});
+  }
+
+  // A decision only counts for the approval that is currently pending.
+  provideDecision(actionId, decision) {
+    if (!this._pendingActionId || actionId !== this._pendingActionId) return false;
+    this._resolveDecision(decision);
+    return true;
+  }
+  async awaitDecision(actionId) {
+    if (this.stopped) return "skip";
+    this._pendingActionId = actionId;
+    const decision = await new Promise((resolve) => { this._resolveDecision = resolve; });
+    this._pendingActionId = null;
+    this._resolveDecision = null;
+    return this.stopped ? "skip" : decision;
   }
 
   async waitWhilePaused() {
     while (this.paused && !this.stopped) {
-      await new Promise((r) => setTimeout(r, 200));
+      await new Promise((resolve) => this._waiters.push(resolve));
     }
   }
 
@@ -495,7 +527,7 @@ export class Agent {
       } else if (msg.role === "user") {
         // Extract URL from page state
         try {
-          const urlMatch = msg.content.match(/"url":\s*"([^"]+)"/);
+          const urlMatch = msg.content.match(/"u":\s*"([^"]+)"/);
           if (urlMatch) entries.push({ action: "page_observed", detail: urlMatch[1] });
         } catch { /* skip */ }
       }
@@ -576,7 +608,7 @@ export class Agent {
 
     // If within budget, no action needed
     if (totalEstimate < budget.maxTotal && this.conversationHistory.length <= 12) {
-      return { pageContent, needsLedger: false };
+      return { pageContent };
     }
 
     // === COMPACTION NEEDED ===
@@ -591,9 +623,9 @@ export class Agent {
         const trimTo = Math.max(500, availableForPage * 3.5); // Convert tokens back to chars
         const trimmed = pageContent.slice(0, Math.round(trimTo));
         console.log(`[Agent] Trimmed page content: ${pageContent.length} → ${trimmed.length} chars`);
-        return { pageContent: trimmed, needsLedger: !!this._taskLedger };
+        return { pageContent: trimmed };
       }
-      return { pageContent, needsLedger: !!this._taskLedger };
+      return { pageContent };
     }
 
     // Extract structured data from messages being dropped
@@ -616,31 +648,21 @@ export class Agent {
     if (newTotal > budget.maxTotal) {
       const availableForPage = budget.maxTotal - systemTokens - newTokens - extraTokens - budget.reserveForResponse;
       const trimTo = Math.max(500, availableForPage * 3.5);
-      return { pageContent: pageContent.slice(0, Math.round(trimTo)), needsLedger: true };
+      return { pageContent: pageContent.slice(0, Math.round(trimTo)) };
     }
 
-    return { pageContent, needsLedger: true };
+    return { pageContent };
   }
 
   async getNextActions(taskInstruction, pageContent, extraContext, screenshot) {
     // Run context window management
-    const { pageContent: trimmedPage, needsLedger } = this._manageContext(pageContent, extraContext || "");
+    const { pageContent: trimmedPage } = this._manageContext(pageContent, extraContext || "");
 
-    let userMessage;
-    if (this.conversationHistory.length === 0) {
-      userMessage = `Task: ${taskInstruction}\n\nCurrent page state:\n${trimmedPage}`;
-    } else {
-      userMessage = `Page state after actions:\n${trimmedPage}`;
-    }
+    let userMessage = `Task: ${taskInstruction}\n\nCurrent page state:\n${trimmedPage}`;
 
     // Inject session context (failed actions, stuck warnings)
     if (extraContext) {
       userMessage += `\n\n${extraContext}`;
-    }
-
-    // Inject ledger on first message after compaction so LLM has context
-    if (needsLedger && this._taskLedger && this.conversationHistory.length <= 3) {
-      userMessage = `${this._formatLedger()}\n\nTask: ${taskInstruction}\n\n${userMessage}`;
     }
 
     userMessage += `\n\nContinue with the task. Return actions or "done" if complete.`;
@@ -670,7 +692,6 @@ export class Agent {
       }
       return parsed; // Returns { plan, actions }
     } catch (err) {
-      console.error("[Agent] Failed to parse tool response:", text);
       throw new Error(`Tool output validation failed: ${err.message}`);
     }
   }
@@ -714,7 +735,7 @@ export class Agent {
       messages: this._buildCallMessages("anthropic"),
       tools: BROWSER_TOOLS,
       tool_choice: { type: "tool", name: "execute_browser_actions" }
-    });
+    }, { signal: this._abort.signal });
 
     const toolCall = response.content.find(c => c.type === "tool_use");
     if (toolCall) {
@@ -730,7 +751,7 @@ export class Agent {
       messages: [{ role: "system", content: SYSTEM_PROMPT }, ...this._buildCallMessages("openai")],
       tools: OPENAI_TOOLS,
       tool_choice: { type: "function", function: { name: "execute_browser_actions" } }
-    });
+    }, { signal: this._abort.signal });
 
     const toolCall = response.choices[0]?.message?.tool_calls?.[0];
     if (toolCall) {
@@ -742,410 +763,334 @@ export class Agent {
 
   // ─── Agent loop ────────────────────────────────────────────────────
 
-  async run(taskInstruction, browser, callbacks) {
-    const { onAction, onThinking, onMessage, onStatus, onError, onCaptcha, onLoginDetected, onConfidence, onMemory, onStage, onSelfCorrect, onPartial, onSummary, onConfirmAction, logger } = callbacks;
+  // Runs one task and returns { outcome, summary }. The outcome is "completed",
+  // "incomplete", "stopped" or "failed"; the caller owns reporting it.
+  // `ui` events: action, plan, thinking, message, error, stage, confidence, memory,
+  // correction, partial, summary. `ui.confirm`, `ui.login` and `ui.takeover`
+  // announce that the run is waiting for the user.
+  async run(taskInstruction, browser, ui) {
     this.reset();
-    const emitMemory = () => { if (onMemory) onMemory(this._memorySnapshot()); };
-    const emitStage = (s) => { if (onStage) onStage(s); };
-    const buildSummary = () => ({
+    this._ui = ui;
+    this._browser = browser;
+    browser.navigationHistory = [];
+
+    let outcome;
+    try {
+      outcome = await this._loop(taskInstruction);
+    } catch (err) {
+      if (!this.stopped) throw err;
+    }
+    if (this.stopped) return { outcome: "stopped", summary: this._summary() };
+    ui.summary(this._summary());
+    return { outcome, summary: this._summary() };
+  }
+
+  _summary() {
+    return {
       actions: this._actionLog.slice(-15),
       pages: this._memory.pagesVisited.slice(-8),
       facts: this._memory.keyFacts.slice(-8),
-    });
+    };
+  }
 
-    onStatus("running");
-    onMessage(`Starting task: "${taskInstruction}" [${this.provider}/${this.model}]`);
+  // Hands the browser to the user and resumes once they give it back.
+  async _handOver(reason) {
+    this.pause();
+    this._ui.takeover(reason);
+    await this.waitWhilePaused();
+  }
 
-    const MAX_STEPS = 30;
-    let step = 0;
-    let consecutiveFailures = 0;
+  async _requestLogin(form) {
+    this.pause();
+    this._ui.login(form);
+    await this.waitWhilePaused();
+  }
 
-    while (step < MAX_STEPS && !this.stopped) {
+  async _loop(task) {
+    const ui = this._ui;
+    const browser = this._browser;
+    const failuresInARow = { model: 0, emptyPlans: 0, checks: 0 };
+
+    for (let step = 1; step <= MAX_STEPS && !this.stopped; step++) {
       await this.waitWhilePaused();
-      if (this.stopped) break;
+      if (this.stopped) return;
+      ui.stage("reading");
+      ui.thinking(`Reading the page (step ${step})...`);
 
-      step++;
-      onThinking(`Planning step ${step}...`);
-      emitStage("reading");
-
-      // ── Blocker detection ──────────────────────────────────────
       const blocker = await browser.detectBlockers();
-      if (blocker?.needsTakeover) {
-        this._blockerCount++;
-        if (this._blockerCount <= 3) {
-          onAction(blocker.type, "running", `${blocker.type}: ${blocker.signal}`);
-          onMessage(`Blocker: "${blocker.signal}" — switching to manual control...`);
-          if (onCaptcha) await onCaptcha();
-          await this.waitWhilePaused();
-          if (this.stopped) break;
+      if (blocker?.type === "check_failed") {
+        if (++failuresInARow.checks < 3) {
+          await this._delay(500 * failuresInARow.checks);
           step--;
           continue;
         }
+        failuresInARow.checks = 0;
+        ui.message(`I couldn't inspect this page: ${blocker.signal}`);
+        await this._handOver("The page could not be checked. Look at it, then hand back.");
+        continue;
       }
+      failuresInARow.checks = 0;
+      if (blocker?.needsTakeover && !(await this._handleBlocker(blocker))) return "incomplete";
+      if (blocker?.needsTakeover) continue;
 
-      // Auto-handle non-takeover blockers
-      if (blocker && !blocker.needsTakeover) {
-        if (blocker.type === "hydration_pending" || blocker.type === "stale_dom") {
-          await new Promise((r) => setTimeout(r, 2000));
-          step--; continue;
-        }
-        if (blocker.type === "lazy_loaded_content") {
-          await browser.execute({ type: "scroll", params: { direction: "down", amount: 600 } });
-          await new Promise((r) => setTimeout(r, 800));
-          step--; continue;
-        }
-        if (blocker.type === "element_covered") {
-          await browser.execute({ type: "dismiss_overlay", params: {} });
-          await new Promise((r) => setTimeout(r, 500));
-          step--; continue;
-        }
-      }
-
-      // ── Login detection (once per URL) ─────────────────────────
-      const currentPageUrl = browser.getUrl();
-      if (!this._loginAttemptedUrls.has(currentPageUrl)) {
-        const loginForm = await browser.detectLoginForm();
-        if (loginForm && onLoginDetected) {
-          this._loginAttemptedUrls.add(currentPageUrl);
-          onAction("login", "running", "Login form detected");
-          onLoginDetected(loginForm.fields);
-          this.pause();
-          await this.waitWhilePaused();
-          if (this.stopped) break;
-          step--; continue;
+      const loginForm = await browser.detectLoginForm();
+      if (loginForm) {
+        const key = `${loginForm.url.split(/[?#]/)[0]} ${loginForm.fields.map((f) => f.kind).join()}`;
+        if (!this._loginAttemptedUrls.has(key)) {
+          this._loginAttemptedUrls.add(key);
+          await this._requestLogin(loginForm);
+          continue;
         }
       }
 
-      // ── State change detection / stuck detection ───────────────
-      const currentState = await browser.captureState();
-      if (this._lastPageState && this._lastPageState.url === currentState.url && this._lastPageState.title === currentState.title) {
-        this._stuckCount++;
-      } else {
-        this._stuckCount = 0;
-        this._stuckCorrectionEmitted = false;
-      }
-      this._lastPageState = currentState;
-      this._recordPage(currentState.url);
-      emitMemory();
-
-      // ── Build context for LLM ──────────────────────────────────
+      const revision = browser.revision;
+      const state = await browser.captureState();
       const pageContent = await browser.getPageContent();
-      // Log page state
+      this._observe(state, pageContent);
+      const screenshot = this.vision ? await browser.captureForModel() : null;
+      if (this.stopped) return;
+
+      let plan;
+      ui.thinking(`Planning step ${step}...`);
+      const historyLength = this.conversationHistory.length;
       try {
-        const parsed = JSON.parse(pageContent);
-        if (logger) logger.logPageState(parsed.url, parsed.title, parsed.pageType, parsed.elements?.length || 0);
-      } catch { /* ignore */ }
-      let extraContext = "";
-
-      // Feed failed actions so LLM doesn't repeat them
-      if (this._failedActions.length > 0) {
-        extraContext += `\nPreviously failed actions (do NOT repeat these):\n${this._failedActions.slice(-5).map((a) => `- ${a}`).join("\n")}`;
-      }
-
-      // Stuck warning
-      if (this._stuckCount >= 2) {
-        extraContext += `\nWARNING: Page hasn't changed in ${this._stuckCount} steps. Try a different approach — scroll, click something else, or navigate to a different page.`;
-        if (logger) logger.logMeta("stuck_detected", `Page unchanged for ${this._stuckCount} steps at ${currentState.url}`);
-        if (onSelfCorrect && !this._stuckCorrectionEmitted) {
-          onSelfCorrect({ reason: `The page hasn't changed in ${this._stuckCount} steps — trying a different approach.` });
-          this._stuckCorrectionEmitted = true;
-        }
-      }
-
-      // Goal drift
-      this.stepUrls.push(currentPageUrl);
-      if (!this._goalDriftWarned && this.stepUrls.length >= 6) {
-        const recent = this.stepUrls.slice(-6);
-        const domains = new Set(recent.map((u) => { try { return new URL(u).hostname; } catch { return u; } }));
-        if (domains.size >= 5) {
-          extraContext += `\nWARNING: You've visited many different domains. Stay focused on the task.`;
-          this._goalDriftWarned = true;
-        }
-      }
-
-      // ── Call LLM ───────────────────────────────────────────────
-      // Visual grounding: grab the current frame so the model can see the page.
-      let screenshotB64 = null;
-      if (this.vision) {
-        try { screenshotB64 = await browser.captureScreenshotB64(); } catch { /* text-only fallback */ }
-      }
-
-      let planObj;
-      try {
-        planObj = await this.getNextActions(taskInstruction, pageContent, extraContext, screenshotB64);
-        consecutiveFailures = 0;
-        if (logger) logger.logLLMResponse(planObj);
+        plan = await this.getNextActions(task, pageContent, this._context(state), screenshot);
+        failuresInARow.model = 0;
+        ui.logger?.logLLMResponse(plan);
       } catch (err) {
-        consecutiveFailures++;
-        onError(`LLM error (attempt ${consecutiveFailures}): ${err.message}`);
-        if (logger) logger.logLLMError(err);
-        if (consecutiveFailures >= 3) {
-          onMessage("Too many LLM failures. Task stopped.");
-          onStatus("error");
-          return;
+        if (this.stopped) return;
+        this.conversationHistory = this.conversationHistory.slice(0, historyLength);
+        ui.logger?.logLLMError(err);
+        ui.error(`The model request failed (attempt ${++failuresInARow.model} of 3): ${cleanErr(err.message)}`);
+        if (failuresInARow.model >= 3) {
+          ui.message("The model couldn't be reached, so I stopped. Your task is saved in History.");
+          return "failed";
         }
-        await new Promise((r) => setTimeout(r, Math.min(1000 * Math.pow(2, consecutiveFailures - 1), 8000)));
-        if (this.conversationHistory.at(-1)?.role === "user") this.conversationHistory.pop();
-        step--; continue;
+        await this._delay(1000 * 2 ** (failuresInARow.model - 1));
+        step--;
+        continue;
       }
+      if (this.stopped) return;
 
-      const actions = planObj.actions || [];
-      if (planObj.plan) {
-        onMessage(`**Plan:** ${planObj.plan}`);
-      }
-      // Confidence layer — surface the model's self-assessment for this step
-      if (onConfidence) {
-        const risk = planObj.risk && String(planObj.risk).toLowerCase() !== "none" ? String(planObj.risk) : "";
-        onConfidence({ level: planObj.confidence || "medium", risk });
-      }
+      if (plan.plan) ui.plan(plan.plan);
+      const risk = plan.risk && String(plan.risk).toLowerCase() !== "none" ? String(plan.risk) : "";
+      ui.confidence({ level: plan.confidence || "medium", risk });
 
-      // ── Execute actions ────────────────────────────────────────
-      for (const action of actions) {
+      if (plan.actions.length === 0) {
+        if (++failuresInARow.emptyPlans >= MAX_EMPTY_PLANS) {
+          ui.message("The model returned no usable next step three times, so I stopped before finishing.");
+          return "incomplete";
+        }
+        this._failedActions.push("The last plan had no actions. Return at least one action, or \"done\".");
+        continue;
+      }
+      failuresInARow.emptyPlans = 0;
+
+      for (const action of plan.actions) {
         await this.waitWhilePaused();
-        if (this.stopped) break;
-
-        // Validate
-        if (!action?.type) continue;
-        if (action.type === "click" && !action.params?.text && !action.params?.selector) {
-          onAction("click", "failed", "Skipped: missing text/selector");
-          this._failedActions.push("click with no target");
-          continue;
-        }
-        if (action.type === "type" && !action.params?.text) {
-          onAction("type", "failed", "Skipped: missing text");
-          continue;
-        }
-
-        // Data Extraction
-        if (action.type === "extract_data") {
-          const extractedData = action.params?.data || "No data extracted";
-          let host = browser.getUrl();
-          try { host = new URL(host).hostname.replace("www.", ""); } catch { /* keep raw */ }
-          onAction("extract_data", "done", `Extracted Data: ${extractedData.slice(0, 50)}...`);
-          onMessage(`**Extracted Data:**\n\`\`\`json\n${extractedData}\n\`\`\``);
-          if (onPartial) onPartial({ data: extractedData, url: browser.getUrl() });
-          if (logger) logger.logAction("extract_data", extractedData);
-          this._actionLog.push(`Extracted data from ${host}`);
-          this._recordFact(`Extracted data from ${host}`);
-          emitMemory();
-          continue;
-        }
-
-        // Done
-        if (action.type === "done") {
-          const finalBlocker = await browser.detectBlockers();
-          const finalLogin = await browser.detectLoginForm();
-          if (finalBlocker?.needsTakeover) {
-            onMessage("Blocker still on page — use Take Control to resolve.");
-            if (onCaptcha) await onCaptcha();
-            await this.waitWhilePaused();
-            if (this.stopped) break;
-            break;
-          }
-          if (finalLogin) {
-            onMessage("Login page still showing — use Take Control.");
-            if (onCaptcha) await onCaptcha();
-            await this.waitWhilePaused();
-            if (this.stopped) break;
-            break;
-          }
-          this._recordFact(`Completed: ${action.params?.summary || "task"}`);
-          emitMemory();
-          if (onSummary) onSummary(buildSummary());
-          onMessage(action.params?.summary || "Task completed.");
-          onStatus("completed");
-          return;
-        }
-
-        // CAPTCHA
-        if (action.type === "captcha_detected") {
-          onAction("captcha", "running", action.params?.reason || "CAPTCHA");
-          if (onCaptcha) await onCaptcha();
-          await this.waitWhilePaused();
-          if (this.stopped) break;
-          break;
-        }
-
-        // Needs user — login or other
-        if (action.type === "needs_user") {
-          const reason = (action.params?.reason || "").toLowerCase();
-          if (reason.includes("login") || reason.includes("sign in") || reason.includes("credential") || reason.includes("password")) {
-            // First: check if user is ALREADY logged in — LLM may be wrong
-            const alreadyLoggedIn = await browser.page?.evaluate(() => {
-              const body = document.body?.innerText?.toLowerCase() || "";
-              const signals = ["log out", "sign out", "logout", "signout", "my account", "my profile",
-                "my network", "start a post", "messaging", "notifications", "my courses", "my learning",
-                "dashboard", "home feed", "write a post"];
-              return signals.some((s) => body.includes(s));
-            }).catch(() => false);
-
-            if (alreadyLoggedIn) {
-              // User IS logged in — LLM hallucinated. Skip and continue.
-              onAction("info", "done", "Already logged in — skipping login request");
-              break;
-            }
-
-            const loginForm = await browser.detectLoginForm();
-            if (!loginForm) {
-              // No login form visible — try clicking "Sign In" / "Log In" on the page to get to the login form
-              this._loginNavAttempts = (this._loginNavAttempts || 0) + 1;
-              if (this._loginNavAttempts <= 2) {
-                onAction("info", "running", "No login form found — clicking Sign In link");
-                try {
-                  // Try to find and click a sign-in link/button
-                  const signInTexts = ["Sign in", "Log in", "Login", "Sign In", "Log In"];
-                  let clicked = false;
-                  for (const text of signInTexts) {
-                    const el = this._visibleLocator ? null : null; // Can't use browser helpers here directly
-                    try {
-                      await browser.execute({ type: "click", params: { text } });
-                      clicked = true;
-                      break;
-                    } catch { continue; }
-                  }
-                  if (!clicked) {
-                    // Try common login URLs
-                    const url = browser.getUrl();
-                    const domain = new URL(url).origin;
-                    await browser.execute({ type: "goto", params: { url: domain + "/login" } });
-                  }
-                  await new Promise((r) => setTimeout(r, 2000));
-                } catch { /* ignore */ }
-                break; // Re-check after navigation
-              }
-              // Tried twice, give up and ask user
-              onAction("needs_user", "running", "Could not find login page — use Take Control");
-              if (onCaptcha) await onCaptcha();
-              await this.waitWhilePaused();
-              if (this.stopped) break;
-              break;
-            }
-            if (loginForm && onLoginDetected) {
-              this._loginAttemptedUrls.add(browser.getUrl());
-              onAction("login", "running", "Login required");
-              onLoginDetected(loginForm.fields);
-              this.pause();
-              await this.waitWhilePaused();
-              if (this.stopped) break;
-              break;
-            }
-          }
-          onAction("needs_user", "running", action.params?.reason || "User action needed");
-          onMessage(`User action needed: ${action.params?.reason || "unknown"}`);
-          if (onCaptcha) await onCaptcha();
-          await this.waitWhilePaused();
-          if (this.stopped) break;
-          break;
-        }
-
-        // Sensitive action gate — explicit user approval before irreversible clicks.
-        const sensitivePatterns = ["delete", "remove", "purchase", "buy now", "place order", "confirm order", "pay ", "checkout"];
-        if (action.type === "click" && action.params?.text) {
-          const clickText = action.params.text.toLowerCase();
-          if (sensitivePatterns.some((p) => clickText.includes(p))) {
-            if (onConfirmAction) {
-              emitStage("verifying");
-              const riskNote = (planObj.risk && String(planObj.risk).toLowerCase() !== "none")
-                ? String(planObj.risk)
-                : "This looks irreversible (e.g. purchase, delete, or submit).";
-              onConfirmAction({ description: `Click "${action.params.text}"`, risk: riskNote, confidence: planObj.confidence || "low" });
-              onMessage(`Waiting for your decision on a sensitive action: click "${action.params.text}".`);
-              const decision = await this.awaitDecision();
-              if (this.stopped) break;
-              if (decision === "approve") {
-                emitStage("acting");
-                onAction(action.type, "running", formatAction(action));
-                const { result, error } = await browser.executeWithMetrics(action);
-                if (error) {
-                  onAction(action.type, "failed", `Failed: ${error.message}`);
-                  this._failedActions.push(`${formatAction(action)} → ${error.message}`);
-                  if (onSelfCorrect) onSelfCorrect({ reason: `Approved action failed (${error.message}).` });
-                } else {
-                  onAction(action.type, "done", result);
-                  this._actionLog.push(`Approved & ${formatAction(action)}`);
-                  await new Promise((r) => setTimeout(r, 300));
-                }
-                continue;
-              } else if (decision === "takeover") {
-                onMessage(`Please complete "${action.params.text}" manually, then click Hand Back.`);
-                if (onCaptcha) await onCaptcha();
-                await this.waitWhilePaused();
-                if (this.stopped) break;
-                break;
-              } else {
-                onAction("confirmation", "done", `Skipped "${action.params.text}" per your choice`);
-                this._failedActions.push(`User skipped sensitive action: ${action.params.text}`);
-                continue;
-              }
-            } else {
-              onAction("confirmation", "running", `Sensitive action: Click "${action.params.text}" — switching to manual control for confirmation`);
-              onMessage(`About to click "${action.params.text}" — this looks like a sensitive action. Please confirm by clicking it manually, then Hand Back.`);
-              if (onCaptcha) await onCaptcha();
-              await this.waitWhilePaused();
-              if (this.stopped) break;
-              break;
-            }
-          }
-        }
-
-        // Execute action with timeout + metrics tracking
-        const desc = formatAction(action);
-        emitStage(stageForAction(action.type));
-        onAction(action.type, "running", desc);
-
-        const { result, error, metrics } = await browser.executeWithMetrics(action);
-        if (logger) logger.logAction(action.type, `${desc} [${metrics.duration}ms]`);
-
-        if (error) {
-          const clean = cleanErr(error.message);
-          const errDesc = `${desc} → ${clean}`;
-          onAction(action.type, "failed", `Failed: ${clean}`);
-          this._failedActions.push(errDesc);
-          if (onSelfCorrect) onSelfCorrect({ reason: `"${desc}" didn't work (${clean}). Trying a different approach.` });
-          if (logger) logger.logActionError(desc, error, browser.getUrl());
-
-          if (clean.toLowerCase().includes("redirect loop")) {
-            onError("Redirect loop. Trying different approach.");
-            break;
-          }
-          if (clean.toLowerCase().includes("timed out") || clean.toLowerCase().includes("timeout")) {
-            onError(`Action timed out after ${Math.round(metrics.duration / 1000)}s`);
-          } else {
-            onError(`Action failed: ${clean}`);
-          }
-        } else {
-          onAction(action.type, "done", result);
-          this._actionLog.push(desc);
-          if (logger) logger.logActionResult(action.type, "done", `${result} [${metrics.duration}ms]`);
-          await new Promise((r) => setTimeout(r, 300));
-
-          // Post-action blocker check
-          emitStage("verifying");
-          const post = await browser.detectBlockers();
-          if (post?.needsTakeover) {
-            onAction(post.type, "running", `${post.type}: ${post.signal}`);
-            onMessage(`${post.type} detected — switching to manual control...`);
-            if (onCaptcha) await onCaptcha();
-            await this.waitWhilePaused();
-            if (this.stopped) break;
-            break;
-          }
-        }
-      }
-
-      if (step >= 25) {
-        onAction("warning", "running", "Approaching step limit");
+        if (this.stopped) return;
+        // The user changed the page after this plan was made, so plan again.
+        if (browser.revision !== revision) break;
+        const next = await this._runAction(action, { plan, risk, revision });
+        if (typeof next === "object") return next.outcome;
+        if (next === "replan") break;
       }
     }
+    if (this.stopped) return;
+    ui.message(`I reached the ${MAX_STEPS}-step limit before finishing. You can run the task again or narrow it down.`);
+    return "incomplete";
+  }
 
-    if (this.stopped) {
-      onMessage("Task stopped by user.");
-      onStatus("idle");
+  // Returns false when the same blocker is still there after repeated handovers.
+  async _handleBlocker(blocker) {
+    const key = `${blocker.type} ${this._browser.getUrl()}`;
+    const count = (this._blockerVisits.get(key) || 0) + 1;
+    this._blockerVisits.set(key, count);
+    if (count > 3) {
+      this._ui.message(`The page is still blocked (${blocker.signal}), so I stopped before finishing.`);
+      return false;
+    }
+    this._ui.message(`This page needs you: ${blocker.signal}.`);
+    await this._handOver(`${blocker.signal}. Resolve it in the browser, then hand back.`);
+    return true;
+  }
+
+  _observe(state, pageContent) {
+    const page = JSON.parse(pageContent);
+    this._ui.logger?.logPageState(page.u, page.t, page.pt, page.el.length);
+    const signature = [state.url, state.title, page.scroll, page.txt, page.el.join()].join("\n");
+    if (signature === this._lastPageState) {
+      this._stuckCount++;
     } else {
-      if (onSummary) onSummary(buildSummary());
-      onMessage("Reached maximum steps. Task may be incomplete.");
-      onStatus("completed");
+      this._stuckCount = 0;
+      this._stuckCorrectionEmitted = false;
     }
+    this._lastPageState = signature;
+    this._recordPage(state.url);
+    this._ui.memory(this._memorySnapshot());
+    this.stepUrls.push(state.url);
+  }
+
+  _context(state) {
+    let context = "";
+    if (this._failedActions.length > 0) {
+      context += `\nPreviously failed actions (do NOT repeat these):\n${this._failedActions.slice(-5).map((a) => `- ${a}`).join("\n")}`;
+    }
+    if (this._stuckCount >= 2) {
+      context += `\nWARNING: Page hasn't changed in ${this._stuckCount} steps. Try a different approach — scroll, click something else, or navigate to a different page.`;
+      if (!this._stuckCorrectionEmitted) {
+        this._ui.logger?.logMeta("stuck_detected", `Page unchanged for ${this._stuckCount} steps at ${state.url}`);
+        this._ui.correction({ reason: `The page hasn't changed in ${this._stuckCount} steps — trying a different approach.` });
+        this._stuckCorrectionEmitted = true;
+      }
+    }
+    if (!this._goalDriftWarned) {
+      const hosts = new Set(this.stepUrls.slice(-6).map((u) => parseUrl(u)?.hostname ?? u));
+      if (hosts.size >= 5) {
+        context += "\nWARNING: You've visited many different domains. Stay focused on the task.";
+        this._goalDriftWarned = true;
+      }
+    }
+    return context;
+  }
+
+  // Runs one planned action. Returns "next", "replan", or { outcome } to finish.
+  async _runAction(action, { plan, risk, revision }) {
+    const ui = this._ui;
+    const browser = this._browser;
+    const params = action?.params ?? {};
+    const id = randomUUID();
+    const invalid = agentActionError(action, ACTION_TYPES);
+    if (invalid) {
+      ui.action({ id, action: String(action?.type || "action"), status: "failed", detail: `Skipped: ${invalid}` });
+      this._failedActions.push(`${action?.type || "action"}: ${invalid}`);
+      return "replan";
+    }
+
+    switch (action.type) {
+      case "extract_data": {
+        const data = typeof params.data === "string" ? params.data : JSON.stringify(params.data, null, 2);
+        const host = parseUrl(browser.getUrl())?.hostname.replace(/^www\./, "") || "this page";
+        ui.action({ id, action: action.type, status: "running", detail: `Extract data from ${host}` });
+        ui.partial({ data, url: browser.getUrl() });
+        ui.action({ id, action: action.type, status: "done", detail: `Extracted data from ${host}` });
+        this._actionLog.push(`Extracted data from ${host}`);
+        this._recordFact(`Extracted data from ${host}`);
+        ui.memory(this._memorySnapshot());
+        return "next";
+      }
+      case "done": {
+        const blocker = await browser.detectBlockers();
+        if (blocker?.needsTakeover) return (await this._handleBlocker(blocker)) ? "replan" : { outcome: "incomplete" };
+        const outcome = params.outcome === "incomplete" ? "incomplete" : "completed";
+        const summary = params.summary || (outcome === "completed" ? "Task completed." : "I couldn't finish this task.");
+        this._recordFact(`${outcome === "completed" ? "Completed" : "Not finished"}: ${summary}`);
+        ui.memory(this._memorySnapshot());
+        ui.message(summary);
+        return { outcome };
+      }
+      case "captcha_detected":
+        await this._handOver(params.reason || "Solve the CAPTCHA in the browser, then hand back.");
+        return "replan";
+      case "needs_user": {
+        const reason = params.reason || "This step needs you.";
+        if (/log ?in|sign ?in|credential|password/i.test(reason)) {
+          const form = await browser.detectLoginForm();
+          if (form) {
+            await this._requestLogin(form);
+            return "replan";
+          }
+          if (!this._loginHintGiven) {
+            this._loginHintGiven = true;
+            this._failedActions.push("Asked the user to sign in, but no sign-in form is visible. Open the sign-in page first, or continue if already signed in.");
+            return "replan";
+          }
+        }
+        ui.message(reason);
+        await this._handOver(reason);
+        return "replan";
+      }
+    }
+
+    let target;
+    let desc = formatAction(action);
+    const signal = this._abort.signal;
+    const fail = (err) => {
+      const clean = cleanErr(browser.redact(err.message));
+      ui.action({ id, action: action.type, status: "failed", detail: `${desc}: ${clean}` });
+      ui.logger?.logActionError(desc, clean, browser.getUrl());
+      this._failedActions.push(`${desc} → ${clean}`);
+      ui.correction({ reason: `"${desc}" didn't work (${clean}). Trying a different approach.` });
+      return "replan";
+    };
+
+    try {
+      target = await browser.inspect(action);
+      if (target?.secret) desc = formatAction(action, true);
+      if (isSensitiveTarget(target)) {
+        const decision = await this._confirm({ id, desc, target, risk, confidence: plan.confidence || "low" });
+        if (this.stopped) return "replan";
+        if (decision === "takeover") {
+          await this._handOver(`Do this yourself if you want it done, then hand back: ${desc}`);
+          this._failedActions.push(`The user took over for: ${desc}. Check the page before doing anything else.`);
+          return "replan";
+        }
+        if (decision !== "approve") {
+          ui.action({ id, action: action.type, status: "skipped", detail: `Skipped: ${desc}` });
+          this._failedActions.push(`The user declined: ${desc}. Do not try it again.`);
+          return "replan";
+        }
+        // Approval covers this exact target only. If the page changed, ask again.
+        const current = await browser.inspect(action);
+        if (browser.revision !== revision || !sameTarget(target, current)) {
+          throw new Error("The page changed after you approved, so nothing was done");
+        }
+        target = current;
+      }
+      await this.waitWhilePaused();
+      if (this.stopped || browser.revision !== revision) return "replan";
+
+      ui.stage(stageForAction(action.type));
+      ui.action({ id, action: action.type, status: "running", detail: desc });
+      const result = browser.redact(await browser.execute(action, { target, signal }));
+      ui.action({ id, action: action.type, status: "done", detail: result });
+      this._actionLog.push(desc);
+    } catch (err) {
+      if (this.stopped) {
+        ui.action({ id, action: action.type, status: "failed", detail: `Stopped during: ${desc}` });
+        return "replan";
+      }
+      return fail(err);
+    }
+    ui.stage("verifying");
+    return "next";
+  }
+
+  async _confirm({ id, desc, target, risk, confidence }) {
+    this._ui.stage("verifying");
+    const page = parseUrl(target.url);
+    const description = target.label && !desc.includes(target.label) ? `${desc} — "${target.label}"` : desc;
+    this._ui.confirm({
+      actionId: id,
+      description,
+      origin: page?.origin && page.origin !== "null" ? page.origin : target.url,
+      risk: risk || "This may be hard to undo.",
+      confidence,
+    });
+    return this.awaitDecision(id);
+  }
+}
+
+function sameTarget(a, b) {
+  const identity = (t) => t && JSON.stringify([t.kind, t.url, t.label, t.hook, t.submits, t.method]);
+  return Boolean(b) && identity(a) === identity(b);
+}
+
+function parseUrl(value) {
+  try {
+    return new URL(value);
+  } catch {
+    return null;
   }
 }
 
@@ -1163,8 +1108,8 @@ function stageForAction(type) {
   return "acting";
 }
 
-function formatAction(action) {
-  const p = action.params || {};
+function formatAction(action, secret = false) {
+  const p = secret ? { ...action.params, text: "••••" } : action.params || {};
   switch (action.type) {
     case "goto": return `Navigate to ${p.url}`;
     case "click": return `Click "${p.selector || p.text}"`;
@@ -1176,7 +1121,7 @@ function formatAction(action) {
     case "wait_for_network": return "Wait for network idle";
     case "hover": return `Hover on "${p.selector || p.text}"`;
     case "select_option": return `Select "${p.text || p.value}" from ${p.selector || "dropdown"}`;
-    case "switch_tab": return `Switch tab: ${p.tab}`;
+    case "switch_tab": return `Switch tab: ${p.tab ?? p.index}`;
     case "set_viewport": return `Set viewport to ${p.width}x${p.height}`;
     case "check_validation": return "Check form validation";
     case "dismiss_overlay": return "Dismiss overlay";

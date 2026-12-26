@@ -1,12 +1,13 @@
-import fs from "fs";
 import path from "path";
 import { LOGS_DIR } from "./config.js";
+import { writeFileAtomic } from "./store.js";
 
-// Ensure logs dir exists
-if (!fs.existsSync(LOGS_DIR)) fs.mkdirSync(LOGS_DIR, { recursive: true });
+const withoutQuery = (url) => String(url || "").split(/[?#]/)[0];
 
 export class Logger {
-  constructor() {
+  constructor({ dir = LOGS_DIR, redact = (text) => text } = {}) {
+    this.dir = dir;
+    this.redact = redact;
     this.sessionId = null;
     this.sessionFile = null;
     this.entries = [];
@@ -18,7 +19,7 @@ export class Logger {
   startSession(taskInstruction) {
     const now = new Date();
     this.sessionId = `${now.toISOString().replace(/[:.]/g, "-").slice(0, 19)}_${Math.random().toString(36).slice(2, 6)}`;
-    this.sessionFile = path.join(LOGS_DIR, `${this.sessionId}.json`);
+    this.sessionFile = path.join(this.dir, `${this.sessionId}.json`);
     this.entries = [];
     this.taskInstruction = taskInstruction;
     this.startTime = now;
@@ -40,18 +41,14 @@ export class Logger {
 
   // Log action failure with full error
   logActionError(action, error, pageUrl) {
-    this._log("action_error", {
-      action,
-      error: error?.message || String(error),
-      stack: error?.stack?.split("\n").slice(0, 5).join("\n"),
-      pageUrl,
-    });
+    this._log("action_error", { action, error, pageUrl: withoutQuery(pageUrl) });
     this._save();
   }
 
   // Log what the LLM returned
-  logLLMResponse(actions) {
-    this._log("llm_response", { actions });
+  // Planned text is left out: it can contain values the user asked to have typed.
+  logLLMResponse({ plan, confidence, actions }) {
+    this._log("llm_response", { plan, confidence, actions: actions.map((action) => action?.type) });
   }
 
   // Log LLM error
@@ -62,18 +59,12 @@ export class Logger {
 
   // Log page state snapshot
   logPageState(url, title, pageType, elementCount) {
-    this._log("page_state", { url, title, pageType, elementCount });
-  }
-
-  // Log blocker detection
-  logBlocker(blocker) {
-    this._log("blocker_detected", blocker);
-    this._save();
+    this._log("page_state", { url: withoutQuery(url), title, pageType, elementCount });
   }
 
   // Log login detection
   logLoginDetected(fields, url) {
-    this._log("login_detected", { fields, url });
+    this._log("login_detected", { fields, url: withoutQuery(url) });
     this._save();
   }
 
@@ -95,15 +86,9 @@ export class Logger {
     this._save();
   }
 
-  // Log browser action from manual mode
-  logBrowserAction(action, params) {
-    this._log("browser_manual_action", { action, ...params });
-  }
-
-  // Log status change
-  logStatus(status) {
-    this._log("status_change", { status });
-    this._save();
+  // Manual input is recorded by kind only, because it can be a password.
+  logBrowserAction(action) {
+    this._log("browser_manual_action", { action });
   }
 
   // Log meta-reasoning events
@@ -124,58 +109,40 @@ export class Logger {
       totalActions: actionCount,
       totalErrors: errorCount,
     });
-    // Force sync write on session end — must not be lost
-    if (this._saveTimer) clearTimeout(this._saveTimer);
-    this._saveSync();
+    clearTimeout(this._saveTimer);
+    this._write();
     this._writeSummary(status, summary, duration, actionCount, errorCount);
   }
 
   // ── Internal ──────────────────────────────────────────────────────
 
   _log(type, data) {
-    const entry = {
-      timestamp: new Date().toISOString(),
-      type,
-      ...data,
-    };
-    this.entries.push(entry);
+    this.entries.push(this._clean({ timestamp: new Date().toISOString(), type, ...data }));
+  }
+
+  _clean(value) {
+    if (typeof value === "string") return this.redact(value);
+    if (Array.isArray(value)) return value.map((item) => this._clean(item));
+    if (value && typeof value === "object") {
+      return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, this._clean(item)]));
+    }
+    return value;
   }
 
   _save() {
-    if (!this.sessionFile) return;
-    // Debounced async write — don't block event loop
-    if (this._saveTimer) clearTimeout(this._saveTimer);
-    this._saveTimer = setTimeout(() => {
-      this._writeAsync();
-    }, 500);
+    clearTimeout(this._saveTimer);
+    this._saveTimer = setTimeout(() => this._write(), 500);
   }
 
-  async _writeAsync() {
+  _write() {
     if (!this.sessionFile) return;
     try {
-      const output = {
+      writeFileAtomic(this.sessionFile, JSON.stringify({
         sessionId: this.sessionId,
         task: this.taskInstruction,
         startTime: this.startTime?.toISOString(),
         entries: this.entries,
-      };
-      await fs.promises.writeFile(this.sessionFile, JSON.stringify(output, null, 2));
-    } catch (err) {
-      console.error("[Logger] Failed to write log:", err.message);
-    }
-  }
-
-  // Force immediate write (for session end)
-  _saveSync() {
-    if (!this.sessionFile) return;
-    try {
-      const output = {
-        sessionId: this.sessionId,
-        task: this.taskInstruction,
-        startTime: this.startTime?.toISOString(),
-        entries: this.entries,
-      };
-      fs.writeFileSync(this.sessionFile, JSON.stringify(output, null, 2));
+      }, null, 2));
     } catch (err) {
       console.error("[Logger] Failed to write log:", err.message);
     }
@@ -211,42 +178,10 @@ ${this.entries
   .join("\n")}
 `;
     try {
-      fs.writeFileSync(summaryFile, text);
-    } catch { /* ignore */ }
-  }
-
-  // Get recent session logs for debugging
-  static getRecentSessions(count = 10) {
-    try {
-      const files = fs.readdirSync(LOGS_DIR)
-        .filter((f) => f.endsWith(".json") && !f.includes(".summary"))
-        .sort()
-        .reverse()
-        .slice(0, count);
-
-      return files.map((f) => {
-        const data = JSON.parse(fs.readFileSync(path.join(LOGS_DIR, f), "utf-8"));
-        const endEntry = data.entries?.find((e) => e.type === "session_end");
-        return {
-          file: f,
-          task: data.task,
-          status: endEntry?.status || "in_progress",
-          errors: data.entries?.filter((e) => e.type === "action_error").length || 0,
-          duration: endEntry?.duration || "unknown",
-        };
-      });
-    } catch {
-      return [];
+      writeFileAtomic(summaryFile, this.redact(text));
+    } catch (err) {
+      console.error("[Logger] Failed to write summary:", err.message);
     }
   }
 
-  // Get full session log by ID
-  static getSession(sessionId) {
-    try {
-      const file = path.join(LOGS_DIR, `${sessionId}.json`);
-      return JSON.parse(fs.readFileSync(file, "utf-8"));
-    } catch {
-      return null;
-    }
-  }
 }

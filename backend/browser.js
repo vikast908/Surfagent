@@ -1,575 +1,374 @@
-import { chromium } from "playwright";
+import crypto from "crypto";
 import fs from "fs";
+import { setTimeout as sleep } from "node:timers/promises";
+import { chromium } from "playwright";
 import { SESSION_FILE } from "./config.js";
+import { quarantine, writeFileAtomic } from "./store.js";
+import { normalizeOrigin } from "./vault.js";
 
-// Blockers that require user intervention — auto-takeover
+// Text that means a person has to step in. Only trusted on short interstitial
+// pages, where it is the page's main message rather than part of an article.
 const USER_BLOCKERS = {
   captcha: [
-    "i'm not a robot", "i am not a robot", "recaptcha", "hcaptcha", "captcha",
-    "verify you are human", "are you a robot", "bot detection", "unusual traffic",
-    "automated queries", "detected unusual traffic", "please verify",
-    "security check", "challenge-platform", "cf-turnstile", "px-captcha",
-    "verify before submitting",
+    "i'm not a robot", "i am not a robot", "verify you are human", "are you a robot",
+    "unusual traffic", "automated queries", "security check", "please confirm you're human",
+    "unusual activity detected", "suspicious activity",
+    "move slider", "drag to verify", "press and hold", "slide to unlock", "drag the puzzle", "swipe to verify",
   ],
-  behavioral_detection: [
-    "unusual activity detected", "automated traffic suspected",
-    "suspicious activity", "please confirm you're human",
-  ],
-  interaction_required: [
-    "move slider", "drag to verify", "press and hold", "slide to unlock",
-    "drag the puzzle", "swipe to verify",
-  ],
-  permission_prompt: [
-    "allow location", "allow notifications", "grant permission",
-    "enable cookies", "accept cookies",
-  ],
-  payment_wall: [
-    "enter card details", "payment required", "subscribe to continue",
-    "upgrade to access", "premium only",
-  ],
-  ssl_error: [
-    "connection not private", "ssl error", "your connection is not private",
-    "net::err_cert", "certificate error",
-  ],
-  proxy_blocked: [
-    "proxy detected", "vpn not allowed", "access denied",
-    "ip has been blocked", "your ip address",
-  ],
-  mobile_only: [
-    "open on mobile", "scan qr code", "download our app",
-    "available on mobile only",
-  ],
+  payment_wall: ["payment required", "subscribe to continue", "upgrade to access"],
+  ssl_error: ["connection is not private", "net::err_cert", "certificate error"],
+  access_blocked: ["access denied", "proxy detected", "vpn not allowed", "ip has been blocked"],
+  mobile_only: ["open on mobile", "available on mobile only"],
 };
+const INTERSTITIAL_LENGTH = 1500;
 
-// Blockers the agent can attempt to handle automatically
-const AUTO_HANDLE_SIGNALS = {
-  element_covered: [
-    "element is not clickable at point", "overlay blocking",
-    "another element would receive the click",
-  ],
-  lazy_loaded_content: [
-    "load more", "show more", "scroll to load", "infinite scroll",
-  ],
-  stale_dom: [
-    "stale element reference", "detached node", "node is detached",
-    "execution context was destroyed",
-  ],
-  hydration_pending: [
-    "hydrating", "__next_data__", "loading shell", "loading...",
-  ],
-};
+const SENSITIVE_LABEL = /\b(delete|remove|erase|destroy|purchase|buy|pay|place (?:your )?order|order now|checkout|check out|confirm|subscribe|unsubscribe|transfer|withdraw|donate|deactivate|close account|cancel (?:order|subscription|booking|account|plan)|book now|reserve|send|post|publish)\b/i;
+const SENSITIVE_HOOK = /(?:^|[-_\s])(delete|remove|trash|purchase|checkout|buy|pay)(?:$|[-_\s])/i;
+const ROUTINE_SUBMIT = /\b(search|filter|apply filters|next|log ?in|sign ?in)\b/i;
+const SENSITIVE_PATH = /\/(delete|remove|purchase|unsubscribe|deactivate|cancel)(?:\/|$)/i;
+
+const SECRET_FIELDS = 'input[type="password"], input[autocomplete*="password"], input[autocomplete="one-time-code"], input[autocomplete^="cc-"], [data-surfagent-secret]';
+const ACTION_TIMEOUT_MS = 60000;
+const FRAME_INTERVAL_MS = 500;
+const VIEWPORT = { width: 1366, height: 800 };
+
+export function toHttpUrl(value) {
+  const text = String(value || "").trim();
+  const url = new URL(/^https?:\/\//i.test(text) ? text : `https://${text}`);
+  return url.href;
+}
+
+export function isSensitiveTarget(target) {
+  if (!target) return false;
+  if (target.kind === "navigate") return SENSITIVE_PATH.test(target.path);
+  if (target.mayPost || (target.paymentForm && target.submits)) return true;
+  if (SENSITIVE_LABEL.test(target.label) || SENSITIVE_HOOK.test(target.hook)) return true;
+  return target.submits && target.method === "post" && !target.hasPassword && !ROUTINE_SUBMIT.test(target.label);
+}
 
 export class BrowserManager {
-  constructor() {
+  constructor({ sessionFile = SESSION_FILE, onState = () => {} } = {}) {
+    this.sessionFile = sessionFile;
+    this.onState = onState;
     this.browser = null;
     this.context = null;
     this.page = null;
-    this.screenshotInterval = null;
-    this.isHeaded = false;
+    this.generation = 0;
+    this.revision = 0;          // bumped whenever a person changes the page
     this.navigationHistory = [];
     this.maxHistoryLen = 10;
-    this._crashed = false;
-    this.onCrash = null; // set externally for crash notifications
+    this._queue = Promise.resolve();
+    this._signal = undefined;
+    this._titles = new WeakMap();
+    this._secrets = new Set();
+    this._login = null;
+    this._onFrame = null;
+    this._frameTimer = null;
   }
 
-  _attachCrashListener() {
-    if (!this.browser) return;
-    this.browser.on("disconnected", () => {
-      console.error("[Browser] Browser process disconnected/crashed!");
-      this._crashed = true;
-      this.browser = null;
-      this.context = null;
-      this.page = null;
-      this.stopStreaming();
-      if (this.onCrash) this.onCrash();
-    });
-  }
+  // ─── Lifecycle ─────────────────────────────────────────────────────
 
-  async ensureAlive() {
-    if (this._crashed || !this.browser || !this.page) {
-      console.log("[Browser] Re-launching after crash...");
-      this._crashed = false;
-      await this.launch();
-    }
-  }
-
-  // Shared browser launch
-  async _launchBrowser(cookies = [], navigateTo = null) {
-    // Headless by default — the live view streams into the SurfAgent UI, so there's
-    // no separate desktop browser window. Set HEADLESS=false to pop the real window
-    // (useful for debugging via DevTools). Manual control still works via the UI overlay.
+  async launch() {
+    if (this.browser) return;
+    // Headless by default: the live view streams into the SurfAgent UI. Set
+    // HEADLESS=false to open the real window for debugging.
     const headless = process.env.HEADLESS !== "false";
     const args = ["--no-sandbox", "--disable-setuid-sandbox", "--disable-blink-features=AutomationControlled"];
     if (!headless) args.push("--start-maximized");
 
-    this.browser = await chromium.launch({ headless, args });
-
-    const contextOptions = {
-      // Headless has no window to size to — pin a viewport for consistent screenshots;
-      // headed uses the full maximized window.
-      viewport: headless ? { width: 1366, height: 800 } : null,
-      userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-    };
-    
-    if (fs.existsSync(SESSION_FILE)) {
-      contextOptions.storageState = SESSION_FILE;
-    }
-
-    this.context = await this.browser.newContext(contextOptions);
-    
-    await this.context.addInitScript(() => {
-      Object.defineProperty(navigator, "webdriver", { get: () => false });
+    const browser = await chromium.launch({
+      headless, args,
+      // The server saves the session first and then closes the browser itself.
+      handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false,
     });
-    
-    if (cookies.length > 0) await this.context.addCookies(cookies);
-    this.page = await this.context.newPage();
-    this._attachNewTabListener();
-    if (navigateTo && navigateTo !== "about:blank") {
-      await this.page.goto(navigateTo, { waitUntil: "domcontentloaded", timeout: 15000 }).catch(() => {});
-    } else {
-      await this.page.goto("about:blank");
+    try {
+      const options = {
+        viewport: headless ? VIEWPORT : null,
+        userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+      };
+      this.context = await this._newContext(browser, options);
+      await this.context.addInitScript(() => {
+        Object.defineProperty(navigator, "webdriver", { get: () => false });
+      });
+      this.context.setDefaultTimeout(10000);
+      this.context.on("page", (page) => this._trackPage(page));
+      this.page = await this.context.newPage();
+    } catch (err) {
+      await browser.close().catch(() => {});
+      this.context = null;
+      this.page = null;
+      throw err;
     }
-    this.isHeaded = process.env.HEADLESS === "false";
-    this._crashed = false;
-    this._newPages = [];
-    this._attachCrashListener();
-    
-    // Auto-save session state periodically
+    this.browser = browser;
+    this.navigationHistory = [];
+    this.generation++;
+    browser.on("disconnected", () => {
+      if (this.browser !== browser) return;
+      this._forget();
+      this.onState("crashed");
+    });
     this._sessionSaveInterval = setInterval(() => this.saveSessionState(), 60000);
+    this.onState("ready");
+    this._scheduleFrame(0);
+  }
+
+  async _newContext(browser, options) {
+    if (!fs.existsSync(this.sessionFile)) return browser.newContext(options);
+    try {
+      return await browser.newContext({ ...options, storageState: this.sessionFile });
+    } catch (err) {
+      console.warn("[Browser] The saved session could not be read and was set aside:", err.message);
+      quarantine(this.sessionFile);
+      return browser.newContext(options);
+    }
+  }
+
+  _forget() {
+    clearInterval(this._sessionSaveInterval);
+    this.browser = null;
+    this.context = null;
+    this.page = null;
+    this._login = null;
   }
 
   async saveSessionState() {
-    if (this.context) {
-      try {
-        await this.context.storageState({ path: SESSION_FILE });
-      } catch (err) {
-        console.warn("[Browser] Failed to save session state:", err.message);
-      }
+    if (!this.context) return;
+    try {
+      writeFileAtomic(this.sessionFile, JSON.stringify(await this.context.storageState()));
+    } catch (err) {
+      console.warn("[Browser] Failed to save session state:", err.message);
     }
   }
 
-  async launch() {
-    if (this.browser) return;
-    await this._launchBrowser();
+  async close({ keepSession = true } = {}) {
+    if (keepSession) await this.saveSessionState();
+    const browser = this.browser;
+    this._forget();
+    if (browser) await browser.close();
   }
 
-  // Track new tabs/popups opened by target="_blank" or window.open
-  _attachNewTabListener() {
-    if (!this.context) return;
-    this.context.on("page", (newPage) => {
-      console.log("[Browser] New tab opened:", newPage.url());
-      this._newPages = this._newPages || [];
-      this._newPages.push(newPage);
+  // Cookies and site logins survive a restart unless clearSession is set.
+  async restart({ clearSession = false } = {}) {
+    return this.exclusive(async () => {
+      await this.close({ keepSession: !clearSession });
+      if (clearSession) fs.rmSync(this.sessionFile, { force: true });
+      await this.launch();
     });
   }
 
-  // Switch to a new tab by index (0 = most recent)
-  async switchToNewTab(index = 0) {
-    this._newPages = this._newPages || [];
-    if (this._newPages.length === 0) return "No new tabs to switch to";
-    const idx = Math.min(index, this._newPages.length - 1);
-    this.page = this._newPages[idx];
-    await this.page.bringToFront();
-    return `Switched to new tab: ${this.page.url()}`;
+  // ─── Tabs ──────────────────────────────────────────────────────────
+
+  _trackPage(page) {
+    const refreshTitle = () => page.title().then((title) => this._titles.set(page, title)).catch(() => {});
+    page.on("domcontentloaded", refreshTitle);
+    page.on("load", refreshTitle);
+    page.on("close", async () => {
+      if (page !== this.page || !this.context) return;
+      const open = this.context.pages().filter((p) => !p.isClosed());
+      try {
+        this.page = open.at(-1) || (await this.context.newPage());
+      } catch { /* the whole browser is closing */ }
+    });
   }
 
-  // Switch back to the original/main tab
-  async switchToMainTab() {
-    const pages = this.context?.pages() || [];
-    if (pages.length > 0) {
-      this.page = pages[0];
-      await this.page.bringToFront();
-      return "Switched to main tab";
+  async _activate(page) {
+    this.page = page;
+    await page.bringToFront();
+  }
+
+  async _switchTab({ tab, index }) {
+    const pages = this.context.pages();
+    if (tab === "close") {
+      if (pages.length <= 1) return "Cannot close the only tab";
+      const closing = this.page;
+      await this._activate(pages.filter((p) => p !== closing).at(-1));
+      await closing.close();
+      return `Closed tab, now on: ${this.getUrl()}`;
     }
-    return "No main tab found";
-  }
-
-  // Close current tab and switch to previous
-  async closeCurrentTab() {
-    const pages = this.context?.pages() || [];
-    if (pages.length <= 1) return "Cannot close the only tab";
-    await this.page.close();
-    this.page = pages.find((p) => !p.isClosed()) || pages[0];
-    await this.page.bringToFront();
-    return `Closed tab, now on: ${this.page.url()}`;
-  }
-
-  async getScreenshot() {
-    if (!this.page) return null;
-    try {
-      // JPEG is 3-5x smaller than PNG, much faster to encode and transmit
-      const buffer = await this.page.screenshot({ type: "jpeg", quality: 70 });
-      
-      const pages = this.context?.pages() || [];
-      const tabs = [];
-      let activeIndex = 0;
-      
-      for (let i = 0; i < pages.length; i++) {
-        const p = pages[i];
-        if (p === this.page) activeIndex = i;
-        try {
-          tabs.push({ title: await p.title().catch(() => "Unknown"), url: p.url() });
-        } catch {
-          tabs.push({ title: "Closed", url: "" });
-        }
-      }
-
-      return { image: buffer.toString("base64"), tabs, activeIndex, elements: this.interactiveElements || [] };
-    } catch {
-      return null;
-    }
+    const target = tab === "main" ? pages[0] : Number.isInteger(index) ? pages[index] : pages.at(-1);
+    if (!target) throw new Error("That tab is no longer open");
+    await this._activate(target);
+    return `Switched to tab: ${this.getUrl()}`;
   }
 
   getUrl() {
-    try {
-      return this.page?.url() || "about:blank";
-    } catch {
-      return "about:blank";
-    }
+    return this.page?.url() || "about:blank";
   }
 
-  // Lean JPEG screenshot (base64) for visual grounding — no tab enumeration overhead.
-  async captureScreenshotB64() {
-    if (!this.page) return null;
-    try {
-      const buf = await this.page.screenshot({ type: "jpeg", quality: 70 });
-      return buf.toString("base64");
-    } catch {
-      return null;
-    }
-  }
+  // ─── Frames ────────────────────────────────────────────────────────
 
-  startStreaming(callback, intervalMs = 500) {
-    this.stopStreaming();
-    this.screenshotInterval = setInterval(async () => {
-      const data = await this.getScreenshot();
-      if (data && data.image) callback({ image: data.image, url: this.getUrl(), tabs: data.tabs, activeTabIndex: data.activeIndex });
-    }, intervalMs);
+  // One capture loop serves every client. The next capture is scheduled only
+  // after the current one finishes, so captures never overlap.
+  startStreaming(onFrame) {
+    this._onFrame = onFrame;
+    this._scheduleFrame(0);
   }
 
   stopStreaming() {
-    if (this.screenshotInterval) {
-      clearInterval(this.screenshotInterval);
-      this.screenshotInterval = null;
-    }
+    this._onFrame = null;
+    clearTimeout(this._frameTimer);
+    this._frameTimer = null;
   }
 
-  // ─── Full blocker detection ────────────────────────────────────────
+  _scheduleFrame(ms) {
+    if (!this._onFrame || this._capturing) return;
+    clearTimeout(this._frameTimer);
+    this._frameTimer = setTimeout(async () => {
+      this._capturing = true;
+      const frame = await this.captureFrame();
+      this._capturing = false;
+      if (frame) this._onFrame?.(frame);
+      this._scheduleFrame(FRAME_INTERVAL_MS);
+    }, ms);
+  }
 
-  async detectBlockers() {
-    if (!this.page) return null;
-
+  async captureFrame() {
+    const page = this.page;
+    const generation = this.generation;
+    if (!page) return null;
     try {
-      // 1. Check URL patterns — only specific captcha-dedicated URLs
-      const url = this.getUrl().toLowerCase();
-      if (url.includes("/sorry/") || url.match(/[?&]captcha/) || url.includes("/challenge/")) {
-        return { category: "user", type: "captcha", signal: `URL indicates captcha: ${url.slice(0, 80)}`, needsTakeover: true };
-      }
-
-      // 2. Check page title
-      const title = await this.page.title().catch(() => "");
-      const titleLower = title.toLowerCase();
-      if (titleLower.includes("unusual traffic") || titleLower.includes("are you a robot")) {
-        return { category: "user", type: "captcha", signal: `Page title: "${title}"`, needsTakeover: true };
-      }
-
-      // 3. Check page content — only flag CAPTCHA if it's a VISIBLE challenge, not just a preloaded script
-      const result = await this.page.evaluate((userBlockers, autoSignals) => {
-        const body = document.body?.innerText?.toLowerCase() || "";
-
-        // Check for VISIBLE CAPTCHA challenges (not preloaded scripts)
-        // Only flag if the captcha-related text is in the VISIBLE body text, not just HTML source
-        const captchaBodySignals = [
-          "i'm not a robot", "i am not a robot", "verify you are human",
-          "are you a robot", "unusual traffic", "automated queries",
-          "detected unusual traffic", "security check",
-        ];
-        for (const signal of captchaBodySignals) {
-          if (body.includes(signal)) {
-            return { category: "user", type: "captcha", signal, needsTakeover: true };
-          }
-        }
-
-        // Check for VISIBLE captcha widgets (not hidden/preloaded ones)
-        const captchaWidgets = document.querySelectorAll(".g-recaptcha, .h-captcha, .cf-turnstile");
-        for (const w of captchaWidgets) {
-          const rect = w.getBoundingClientRect();
-          const style = window.getComputedStyle(w);
-          if (rect.width > 30 && rect.height > 30 && style.display !== "none" && style.visibility !== "hidden") {
-            return { category: "user", type: "captcha", signal: "Visible CAPTCHA widget", needsTakeover: true };
-          }
-        }
-
-        // Check other user-intervention blockers (skip captcha signals — handled above)
-        for (const [type, signals] of Object.entries(userBlockers)) {
-          if (type === "captcha") continue; // Already handled above with stricter checks
-          for (const signal of signals) {
-            if (body.includes(signal)) {
-              return { category: "user", type, signal, needsTakeover: true };
-            }
-          }
-        }
-
-        // File upload
-        const fileInputs = document.querySelectorAll('input[type="file"]');
-        if (fileInputs.length > 0) {
-          const visible = Array.from(fileInputs).some((el) => {
-            const rect = el.getBoundingClientRect();
-            return rect.width > 0 && rect.height > 0;
-          });
-          if (visible) {
-            return { category: "user", type: "file_upload_required", signal: "visible file upload input", needsTakeover: true };
-          }
-        }
-
-        // Auto-handleable issues
-        for (const [type, signals] of Object.entries(autoSignals)) {
-          for (const signal of signals) {
-            if (body.includes(signal)) {
-              return { category: "auto", type, signal, needsTakeover: false };
-            }
-          }
-        }
-
-        return null;
-      }, USER_BLOCKERS, AUTO_HANDLE_SIGNALS);
-
-      return result;
+      const elements = await page.evaluate(visibleTargets);
+      const buffer = await page.screenshot({ type: "jpeg", quality: 70, scale: "css" });
+      if (page !== this.page || generation !== this.generation) return null;
+      const pages = this.context.pages();
+      return {
+        image: buffer.toString("base64"),
+        url: page.url(),
+        generation,
+        elements,
+        tabs: pages.map((p) => ({ title: this._titles.get(p) || p.url(), url: p.url() })),
+        activeTabIndex: pages.indexOf(page),
+      };
     } catch {
       return null;
     }
   }
 
-  // Backward compat wrapper
-  async detectCaptcha() {
-    const blocker = await this.detectBlockers();
-    return blocker?.needsTakeover || false;
+  // Screenshot for the model, with secret fields covered.
+  async captureForModel() {
+    if (!this.page) return null;
+    try {
+      const buffer = await this.page.screenshot({
+        type: "jpeg", quality: 70, scale: "css", mask: [this.page.locator(SECRET_FIELDS)],
+      });
+      return buffer.toString("base64");
+    } catch {
+      return null;
+    }
   }
 
-  // Detect login/sign-in forms — supports multi-step login (email-first, then password)
+  // ─── Secrets ───────────────────────────────────────────────────────
+
+  redact(text) {
+    let clean = String(text);
+    for (const secret of this._secrets) clean = clean.replaceAll(secret, "[hidden]");
+    return clean;
+  }
+
+  // ─── Serialized page work ──────────────────────────────────────────
+
+  exclusive(work) {
+    const result = this._queue.then(work);
+    this._queue = result.catch(() => {});
+    return result;
+  }
+
+  // Resolves once work already queued on the page has finished.
+  settled() {
+    return this._queue;
+  }
+
+  _pause(ms) {
+    return sleep(ms, undefined, { signal: this._signal });
+  }
+
+  async manual(input) {
+    return this.exclusive(async () => {
+      if (!this.page) await this.launch();
+      this.revision++;
+      switch (input.action) {
+        case "navigate": return this.page.goto(toHttpUrl(input.url), { waitUntil: "domcontentloaded", timeout: 15000 });
+        case "click": return this.page.mouse.click(input.x, input.y);
+        case "scroll": return this.page.mouse.wheel(0, input.deltaY);
+        case "type": return this.page.keyboard.type(input.text);
+        case "press": return this.page.keyboard.press(input.key);
+        case "switch_tab": return this._switchTab({ index: input.index });
+      }
+    });
+  }
+
+  // ─── Blocker detection ─────────────────────────────────────────────
+
+  // Returns null for a clear page, a blocker, or { type: "check_failed" } when the
+  // page could not be inspected. A failed check is never reported as clear.
+  async detectBlockers() {
+    if (!this.page) return { type: "check_failed", signal: "The browser is not open" };
+    const url = this.getUrl().toLowerCase();
+    if (url.includes("/sorry/") || /[?&]captcha/.test(url) || url.includes("/challenge/")) {
+      return { type: "captcha", signal: "The address is a verification page", needsTakeover: true };
+    }
+    try {
+      return await this.page.evaluate(({ blockers, maxLength }) => {
+        for (const widget of document.querySelectorAll(".g-recaptcha, .h-captcha, .cf-turnstile")) {
+          const rect = widget.getBoundingClientRect();
+          const style = getComputedStyle(widget);
+          if (rect.width > 30 && rect.height > 30 && style.display !== "none" && style.visibility !== "hidden") {
+            return { type: "captcha", signal: "Visible CAPTCHA", needsTakeover: true };
+          }
+        }
+        const body = `${document.title}\n${document.body?.innerText || ""}`.toLowerCase();
+        if (body.length > maxLength) return null;
+        for (const [type, signals] of Object.entries(blockers)) {
+          const signal = signals.find((s) => body.includes(s));
+          if (signal) return { type, signal, needsTakeover: true };
+        }
+        return null;
+      }, { blockers: USER_BLOCKERS, maxLength: INTERSTITIAL_LENGTH });
+    } catch (err) {
+      return { type: "check_failed", signal: err.message.split("\n")[0] };
+    }
+  }
+
+  // ─── Login forms ───────────────────────────────────────────────────
+
+  // Finds a visible sign-in form and tags its fields so they can be filled by ID.
   async detectLoginForm() {
     if (!this.page) return null;
+    const id = crypto.randomUUID();
+    let form;
     try {
-      return await this.page.evaluate(() => {
-        const body = document.body?.innerText?.toLowerCase() || "";
-        const url = window.location.href.toLowerCase();
-
-        // SKIP if user is clearly already logged in
-        const loggedInSignals = [
-          "log out", "sign out", "logout", "signout",
-          "my account", "my profile", "my network",
-          "start a post", "messaging", "notifications",
-          "my courses", "my learning", "dashboard",
-        ];
-        if (loggedInSignals.some((s) => body.includes(s))) return null;
-
-        // Must be a login-like page (URL or content)
-        const urlIsLogin = ["/login", "/signin", "/sign-in", "/sign_in", "/auth", "/session", "/sso", "authmode=login", "authredir"]
-          .some((s) => url.includes(s));
-        const bodyIsLogin = [
-          "forgot password", "forgot your password", "don't have an account",
-          "create account", "new to ", "join now", "sign in with",
-          "continue with google", "continue with microsoft",
-          "log in to", "sign in to", "welcome back",
-          "enter your email", "enter your password",
-        ].some((s) => body.includes(s));
-
-        if (!urlIsLogin && !bodyIsLogin) return null;
-
-        function isVis(el) {
-          const r = el.getBoundingClientRect();
-          const s = window.getComputedStyle(el);
-          return r.width > 0 && r.height > 0 && s.display !== "none" && s.visibility !== "hidden";
-        }
-
-        // Check for password fields first (standard login)
-        const pwFields = Array.from(document.querySelectorAll('input[type="password"]')).filter(isVis);
-
-        // Also check for email-only forms (multi-step login — email first, password next)
-        const emailFields = Array.from(document.querySelectorAll('input[type="email"], input[name="email"], input[name="username"], input[autocomplete="email"], input[autocomplete="username"]')).filter(isVis);
-
-        if (pwFields.length === 0 && emailFields.length === 0) return null;
-
-        // Find container from password field or email field
-        const anchor = pwFields[0] || emailFields[0];
-        const container = anchor.closest("form") || anchor.closest("[class*='form'], [class*='login'], [class*='auth'], section, main, [role='main']") || anchor.parentElement?.parentElement?.parentElement;
-        if (!container) return null;
-
-        const fields = [];
-        const inputs = container.querySelectorAll('input:not([type="hidden"]):not([type="submit"]):not([type="checkbox"]):not([type="radio"]):not([type="button"])');
-
-        for (const inp of inputs) {
-          if (!isVis(inp)) continue;
-          const type = inp.getAttribute("type") || "text";
-          const name = inp.getAttribute("name") || "";
-          const placeholder = inp.getAttribute("placeholder") || "";
-          const ariaLabel = inp.getAttribute("aria-label") || "";
-          const id = inp.getAttribute("id") || "";
-          let label = ariaLabel || placeholder || "";
-          if (!label) {
-            if (id) {
-              const lbl = document.querySelector(`label[for="${id}"]`);
-              if (lbl) label = lbl.textContent?.trim() || "";
-            }
-          }
-          if (!label) label = name || id || (type === "password" ? "Password" : "Email or username");
-          fields.push(label);
-        }
-
-        // For email-only forms (no password visible), still return so vault can fill email
-        if (fields.length === 0 && emailFields.length > 0) {
-          fields.push("Email or username");
-        }
-        if (fields.length === 0 && pwFields.length > 0) {
-          fields.push("Password");
-        }
-
-        if (fields.length === 0) return null;
-        return { fields, isMultiStep: pwFields.length === 0 && emailFields.length > 0 };
-      });
+      form = await this.page.evaluate(markLoginFields, id);
     } catch {
       return null;
     }
+    if (!form) return null;
+    this._login = { id, page: this.page, origin: normalizeOrigin(this.getUrl()), fields: form.fields };
+    return { id, origin: this._login.origin, url: this.getUrl(), fields: form.fields };
   }
 
-  // Fill credentials into the login form — handles multi-step login
-  async fillCredentials(creds) {
-    if (!this.page) return;
-
-    const credKeys = Object.keys(creds);
-
-    // Determine which value is the password and which is username/email
-    // Skip internal keys like _save, _domain, _label
-    let passwordValue = null;
-    let usernameValue = null;
-
-    for (const key of credKeys) {
-      if (key.startsWith("_")) continue;
-      const lower = key.toLowerCase();
-      if (lower.includes("pass")) {
-        passwordValue = creds[key];
-      } else {
-        usernameValue = creds[key];
-      }
-    }
-
-    // Strategy 1: Fill password field directly — most reliable anchor point
-    if (passwordValue) {
-      try {
-        const pwField = this._visibleLocator(this.page.locator('input[type="password"]'));
-        if (await pwField.isVisible().catch(() => false)) {
-          await pwField.fill(passwordValue, { timeout: 3000 });
+  // Fills and submits the exact form that was detected. Multi-step sites show the
+  // next step as a new form, which the agent detects again.
+  async fillLogin(loginId, values) {
+    return this.exclusive(async () => {
+      const login = this._login;
+      if (!login || login.id !== loginId || login.page !== this.page) throw new Error("That sign-in form is no longer open.");
+      if (normalizeOrigin(this.getUrl()) !== login.origin) throw new Error("The page moved to a different site, so nothing was filled in.");
+      this.revision++;
+      for (const field of login.fields) {
+        const value = values[field.id];
+        if (!value) {
+          if (field.required) throw new Error(`"${field.label}" is required.`);
+          continue;
         }
-      } catch { /* try next strategy */ }
-    }
-
-    // Strategy 2: Fill username/email field
-    if (usernameValue) {
-      const filled = await this._tryFillUsername(usernameValue);
-      if (!filled) {
-        console.log("[Browser] Could not find username field");
+        if (field.kind !== "username" && value.length >= 4) this._secrets.add(value);
+        await this.page.locator(`[data-surfagent-field="${field.id}"]`).fill(value, { timeout: 5000 });
       }
-    }
-
-    await new Promise((r) => setTimeout(r, 500));
-
-    // Check if password is visible — if yes, fill it and submit
-    // If no password visible, this might be a multi-step login (email first)
-    const pwVisible = await this._visibleLocator(this.page.locator('input[type="password"]')).isVisible().catch(() => false);
-
-    if (!pwVisible && passwordValue) {
-      // Multi-step login — submit email first, wait for password field
-      await this._clickSubmitButton();
-      // Wait for password field to appear
-      try {
-        await this.page.waitForSelector('input[type="password"]', { state: "visible", timeout: 5000 });
-        await new Promise((r) => setTimeout(r, 500));
-        // Now fill password
-        const pwField = this._visibleLocator(this.page.locator('input[type="password"]'));
-        await pwField.fill(passwordValue, { timeout: 3000 });
-        await new Promise((r) => setTimeout(r, 300));
-        await this._clickSubmitButton();
-      } catch {
-        // Password field didn't appear — try Enter
-        await this.page.keyboard.press("Enter").catch(() => {});
-      }
-      return;
-    }
-
-    // Standard single-step login — submit
-    await this._clickSubmitButton();
-  }
-
-  async _clickSubmitButton() {
-    // Try submit button
-    try {
-      const submitBtn = this.page.locator('button[type="submit"], input[type="submit"]').first();
-      if (await submitBtn.isVisible().catch(() => false)) {
-        await submitBtn.click({ timeout: 3000 });
-        return;
-      }
-    } catch { /* ignore */ }
-
-    // Try sign-in/login/continue buttons
-    try {
-      const signInTexts = ["sign in", "log in", "login", "submit", "continue", "next"];
-      for (const text of signInTexts) {
-        const btn = this._visibleLocator(this.page.getByRole("button", { name: new RegExp(text, "i") }));
-        if (await btn.isVisible().catch(() => false)) {
-          await btn.click({ timeout: 3000 });
-          return;
-        }
-      }
-    } catch { /* ignore */ }
-
-    // Fallback: Enter
-    try {
-      await this.page.keyboard.press("Enter");
-    } catch { /* ignore */ }
-  }
-
-  async _tryFillUsername(value) {
-    // Try multiple selectors for the username/email field
-    const strategies = [
-      () => this.page.locator('input[type="email"]'),
-      () => this.page.locator('input[name="username"]'),
-      () => this.page.locator('input[name="email"]'),
-      () => this.page.locator('input[name="login"]'),
-      () => this.page.locator('input[name="session_key"]'), // LinkedIn
-      () => this.page.locator('input[name="identifier"]'), // Google
-      () => this.page.locator('input[autocomplete="username"]'),
-      () => this.page.locator('input[autocomplete="email"]'),
-      () => this.page.getByPlaceholder(/email|phone|username/i),
-      () => this.page.getByLabel(/email|phone|username/i),
-    ];
-
-    for (const getLocator of strategies) {
-      try {
-        const el = this._visibleLocator(getLocator());
-        if (await el.isVisible().catch(() => false)) {
-          await el.fill(value, { timeout: 3000 });
-          return true;
-        }
-      } catch { continue; }
-    }
-
-    // Last resort: find the first visible text/email input that isn't the password
-    try {
-      const inputs = this.page.locator('input[type="text"], input[type="email"], input:not([type])');
-      const count = await inputs.count();
-      for (let i = 0; i < count; i++) {
-        const inp = inputs.nth(i);
-        if (await inp.isVisible().catch(() => false)) {
-          const type = await inp.getAttribute("type").catch(() => "");
-          if (type !== "password") {
-            await inp.fill(value, { timeout: 3000 });
-            return true;
-          }
-        }
-      }
-    } catch { /* ignore */ }
-
-    return false;
+      const submit = this.page.locator(`[data-surfagent-submit="${login.id}"]`);
+      if (await submit.count()) await submit.click({ timeout: 5000 });
+      else await this.page.locator(`[data-surfagent-field="${login.fields.at(-1).id}"]`).press("Enter", { timeout: 5000 });
+      this._login = null;
+      await this.page.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => {});
+    });
   }
 
   // Detect redirect loops
@@ -597,18 +396,78 @@ export class BrowserManager {
 
   // ─── Smart action execution with auto-recovery ─────────────────────
 
-  async execute(action) {
-    await this.ensureAlive();
-    if (!this.page) throw new Error("Browser not launched");
+  // Describes what an action would hit, so approval is based on the real element
+  // rather than the model's wording. The handle keeps execution on that element.
+  async inspect(action) {
+    const params = action.params || {};
+    if (!this.page) return null;
+    if (action.type === "goto") {
+      const url = new URL(toHttpUrl(params.url));
+      return { kind: "navigate", label: url.href, path: url.pathname, url: this.getUrl() };
+    }
+    let handle = null;
+    if (action.type === "click") {
+      handle = await this._resolveClick(params);
+    } else if (action.type === "type" || action.type === "type_slowly") {
+      const field = this._field(params);
+      if (field) handle = await field.elementHandle({ timeout: 4000 });
+      else handle = await this._focused();
+    } else if (action.type === "select_option" && params.selector) {
+      handle = await this.page.locator(params.selector).first().elementHandle({ timeout: 4000 });
+    } else if (action.type === "press" && /(^|\+)(Enter|NumpadEnter|Space| )$/i.test(params.key)) {
+      handle = await this._focused();
+    }
+    if (!handle) return null;
+    const details = await handle.evaluate(describeTarget, {
+      byKey: action.type === "press" || (action.type.startsWith("type") && /[\r\n]/.test(params.text)),
+      isClick: action.type === "click",
+      isPress: action.type === "press",
+    });
+    return { kind: action.type, url: this.getUrl(), handle, ...details };
+  }
 
-    const { type, params } = action;
+  async _focused() {
+    const handle = await this.page.evaluateHandle(() => document.activeElement);
+    return handle.asElement();
+  }
 
+  async execute(action, { target, signal } = {}) {
+    return this.exclusive(async () => {
+      signal?.throwIfAborted();
+      if (!this.page) await this.launch();
+      this._signal = signal;
+      const page = this.page;
+      const stopLoading = async () => {
+        const session = await page.context().newCDPSession(page);
+        await session.send("Page.stopLoading");
+        await session.detach();
+      };
+      const onAbort = () => stopLoading().catch(() => {});
+      signal?.addEventListener("abort", onAbort, { once: true });
+      let timer;
+      try {
+        const timeout = new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`Action "${action.type}" timed out after 60s`)), ACTION_TIMEOUT_MS);
+        });
+        const work = this._perform(action, target);
+        work.catch(() => {});
+        return await Promise.race([work, timeout]).catch(async (err) => {
+          // Closing the tab ends the stuck work, so it cannot act on the page later.
+          if (/timed out after 60s/.test(err.message)) await page.close().catch(() => {});
+          throw err;
+        });
+      } finally {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+        this._signal = undefined;
+      }
+    });
+  }
+
+  async _perform({ type, params = {} }, target) {
     switch (type) {
       case "goto": {
-        let url = params.url;
-        if (!url.startsWith("http://") && !url.startsWith("https://")) {
-          url = "https://" + url;
-        }
+        const url = toHttpUrl(params.url);
         await this.page.goto(url, { waitUntil: "domcontentloaded", timeout: 15000 });
         this.trackNavigation();
         if (this.checkRedirectLoop()) {
@@ -618,11 +477,11 @@ export class BrowserManager {
       }
 
       case "click": {
-        return await this._smartClick(params);
+        return await this._click(params, target);
       }
 
       case "type": {
-        return await this._smartType(params);
+        return await this._type(params, target);
       }
 
       case "press": {
@@ -635,13 +494,13 @@ export class BrowserManager {
         const amount = params.amount || 500;
         const delta = direction === "down" ? amount : -amount;
         await this.page.mouse.wheel(0, delta);
-        await new Promise((r) => setTimeout(r, 300));
+        await this._pause(150);
         return `Scrolled ${direction} by ${amount}px`;
       }
 
       case "wait": {
-        const ms = params.ms || 1000;
-        await new Promise((r) => setTimeout(r, ms));
+        const ms = Math.min(Math.max(params.ms || 1000, 0), 10000);
+        await this._pause(ms);
         return `Waited ${ms}ms`;
       }
 
@@ -660,7 +519,7 @@ export class BrowserManager {
 
       case "type_slowly": {
         // Type character by character with delay for typeahead/autocomplete
-        return await this._typeSlowly(params);
+        return await this._typeSlowly(params, target);
       }
 
       case "select_option": {
@@ -669,10 +528,7 @@ export class BrowserManager {
       }
 
       case "switch_tab": {
-        if (params.tab === "new") return await this.switchToNewTab(params.index || 0);
-        if (params.tab === "main") return await this.switchToMainTab();
-        if (params.tab === "close") return await this.closeCurrentTab();
-        return "Unknown tab action";
+        return await this._switchTab(params);
       }
 
       case "set_viewport": {
@@ -682,10 +538,6 @@ export class BrowserManager {
         return `Viewport set to ${width}x${height}`;
       }
 
-      case "screenshot": {
-        return "Screenshot captured";
-      }
-
       case "dismiss_overlay": {
         return await this._dismissOverlay();
       }
@@ -693,15 +545,6 @@ export class BrowserManager {
       case "check_validation": {
         // Check for form validation errors on the page
         return await this._checkValidation();
-      }
-
-      case "switch_to_iframe": {
-        return await this._switchToIframe(params);
-      }
-
-      case "switch_to_main": {
-        this.page = this.page.mainFrame().page();
-        return "Switched back to main frame";
       }
 
       default:
@@ -714,105 +557,49 @@ export class BrowserManager {
     return baseLocator.locator("visible=true").first();
   }
 
-  // Build locator strategies for click — tries different approaches per attempt
-  _clickStrategies(text) {
-    return [
-      () => this._visibleLocator(this.page.getByText(text, { exact: false })),
-      () => this._visibleLocator(this.page.getByRole("link", { name: text })),
-      () => this._visibleLocator(this.page.getByRole("button", { name: text })),
-      () => this._visibleLocator(this.page.locator(`[aria-label*="${text}" i]`)),
-      () => this._visibleLocator(this.page.locator(`[title*="${text}" i]`)),
-      () => this.page.getByText(text, { exact: false }).first(), // fallback: any match
-    ];
-  }
-
-  async _smartClick(params) {
-    if (!params.selector && !params.text) throw new Error("Click requires selector or text");
-
-    const maxRetries = 3;
-    let lastErr;
-
-    for (let attempt = 0; attempt <= maxRetries; attempt++) {
-      try {
-        let el;
-
-        if (params.selector) {
-          el = this._visibleLocator(this.page.locator(params.selector));
-          if (!(await el.isVisible().catch(() => false))) {
-            el = this.page.locator(params.selector).first();
-          }
-        } else {
-          // On each retry, try the NEXT strategy — don't repeat the same one
-          const strategies = this._clickStrategies(params.text);
-          el = null;
-          for (let i = attempt; i < strategies.length; i++) {
-            try {
-              const candidate = strategies[i]();
-              if (await candidate.isVisible().catch(() => false)) { el = candidate; break; }
-            } catch { continue; }
-          }
-          if (!el) el = strategies[0](); // fallback
-        }
-
-        await el.scrollIntoViewIfNeeded({ timeout: 2000 }).catch(() => {});
-        await this._humanDelay();
-        await el.click({ timeout: 4000, force: attempt >= 2 });
-        return `Clicked on "${params.selector || params.text}"`;
-      } catch (err) {
-        lastErr = err;
-        const msg = err.message.toLowerCase();
-
-        if (attempt >= maxRetries) break;
-
-        // Different recovery per error type
-        if (msg.includes("another element would receive") || msg.includes("not clickable")) {
-          await this._dismissOverlay();
-        } else if (msg.includes("not visible") || msg.includes("outside viewport")) {
-          await this.page.mouse.wheel(0, 400);
-        } else if (msg.includes("stale") || msg.includes("detached")) {
-          // Just wait
-        }
-        await new Promise((r) => setTimeout(r, 500));
-      }
+  async _resolveClick({ selector, text }) {
+    const candidates = selector
+      ? [this.page.locator(selector)]
+      : [
+          this.page.getByRole("button", { name: text }),
+          this.page.getByRole("link", { name: text }),
+          this.page.getByText(text, { exact: false }),
+          this.page.getByLabel(text),
+          this.page.getByTitle(text),
+        ];
+    for (const candidate of candidates) {
+      const element = this._visibleLocator(candidate);
+      if (await element.isVisible().catch(() => false)) return element.elementHandle({ timeout: 2000 });
     }
-    throw lastErr;
+    throw new Error(`Nothing visible matches "${selector || text}"`);
   }
 
-  async _smartType(params) {
-    const target = params.selector || params.placeholder || params.label;
-    const maxRetries = 2;
-
-    for (let attempt = 0; attempt <= maxRetries; attempt++) {
-      try {
-        let el;
-        if (params.selector) {
-          el = this._visibleLocator(this.page.locator(params.selector));
-          if (!(await el.isVisible().catch(() => false))) el = this.page.locator(params.selector).first();
-        } else if (params.label) {
-          el = this.page.getByLabel(params.label);
-        } else if (params.placeholder) {
-          el = this.page.getByPlaceholder(params.placeholder);
-        } else {
-          await this.page.keyboard.type(params.text);
-          return `Typed "${params.text}"`;
-        }
-        await el.scrollIntoViewIfNeeded({ timeout: 2000 }).catch(() => {});
-        await el.fill(params.text, { timeout: 4000 });
-        return `Typed "${params.text}" into ${target}`;
-      } catch (err) {
-        if (attempt < maxRetries && /stale|detached|not visible|timeout/i.test(err.message)) {
-          await new Promise((r) => setTimeout(r, 800));
-          continue;
-        }
-        throw err;
-      }
+  async _click(params, target) {
+    const handle = target?.handle || (await this._resolveClick(params));
+    await handle.scrollIntoViewIfNeeded({ timeout: 2000 }).catch(() => {});
+    try {
+      await handle.click({ timeout: 4000 });
+    } catch (err) {
+      if (!/intercepts pointer events|would receive/i.test(err.message)) throw err;
+      await this._dismissOverlay();
+      await handle.click({ timeout: 4000 });
     }
+    return `Clicked on "${params.selector || params.text}"`;
   }
 
-  // Human-like random delay between actions (anti-detection)
-  async _humanDelay(min = 100, max = 400) {
-    const delay = min + Math.random() * (max - min);
-    await new Promise((r) => setTimeout(r, delay));
+  _field({ selector, label, placeholder }) {
+    if (selector) return this._visibleLocator(this.page.locator(selector));
+    if (label) return this.page.getByLabel(label).first();
+    if (placeholder) return this.page.getByPlaceholder(placeholder).first();
+    return null;
+  }
+
+  async _type(params, target) {
+    const name = params.selector || params.placeholder || params.label || "the focused field";
+    if (target?.secret && params.text.length >= 4) this._secrets.add(params.text);
+    if (this._field(params)) await target.handle.fill(params.text, { timeout: 4000 });
+    else await this.page.keyboard.type(params.text);
+    return `Typed into ${name}`;
   }
 
   // Hover to reveal hidden menus, tooltips, dropdowns
@@ -829,39 +616,23 @@ export class BrowserManager {
       throw new Error("Hover requires selector or text");
     }
     await el.hover({ timeout: 5000 });
-    await new Promise((r) => setTimeout(r, 500)); // Wait for hover effects
+    await this._pause(300); // menus often open on a short hover delay
     return `Hovered on "${params.selector || params.text}"`;
   }
 
   // Type slowly for typeahead/autocomplete inputs
-  async _typeSlowly(params) {
-    let el;
-    if (params.selector) {
-      el = this._visibleLocator(this.page.locator(params.selector));
-    } else if (params.placeholder) {
-      el = this.page.getByPlaceholder(params.placeholder);
-    } else if (params.label) {
-      el = this.page.getByLabel(params.label);
-    } else {
-      // Type into focused element
-      for (const char of params.text) {
-        await this.page.keyboard.type(char, { delay: 80 + Math.random() * 120 });
-      }
-      await new Promise((r) => setTimeout(r, params.waitAfter || 1000));
-      return `Typed "${params.text}" slowly (typeahead)`;
+  async _typeSlowly(params, target) {
+    if (target?.secret && params.text.length >= 4) this._secrets.add(params.text);
+    if (this._field(params)) {
+      await target.handle.click({ timeout: 3000 });
+      await target.handle.fill("", { timeout: 2000 });
     }
-
-    await el.scrollIntoViewIfNeeded({ timeout: 3000 }).catch(() => {});
-    await el.click({ timeout: 3000 });
-    // Clear existing value
-    await el.fill("", { timeout: 2000 }).catch(() => {});
-    // Type character by character
     for (const char of params.text) {
-      await this.page.keyboard.type(char, { delay: 80 + Math.random() * 120 });
+      await this.page.keyboard.type(char);
+      await this._pause(80);
     }
-    // Wait for suggestions to appear
-    await new Promise((r) => setTimeout(r, params.waitAfter || 1000));
-    return `Typed "${params.text}" slowly for typeahead`;
+    await this.page.locator('[role="listbox"], [role="option"]').first().waitFor({ state: "visible", timeout: 1000 }).catch(() => {});
+    return "Typed slowly for suggestions";
   }
 
   // Select option from <select> or custom dropdown
@@ -890,8 +661,7 @@ export class BrowserManager {
       }
     }
 
-    // Wait for options to appear
-    await new Promise((r) => setTimeout(r, 500));
+    await this.page.getByRole("option").first().waitFor({ state: "visible", timeout: 1000 }).catch(() => {});
 
     // Click the option
     if (text) {
@@ -909,7 +679,7 @@ export class BrowserManager {
       }
     }
 
-    return `Attempted to select option "${text || value}"`;
+    throw new Error(`Option "${text || value}" was not found`);
   }
 
   // Check for form validation errors
@@ -949,160 +719,60 @@ export class BrowserManager {
   }
 
   // Try to dismiss overlays, modals, cookie banners
+  // Only touches controls inside something that looks like an overlay, and never
+  // one that agrees to anything beyond cookies.
   async _dismissOverlay() {
     const dismissed = await this.page.evaluate(() => {
-      const dismissTexts = [
-        "close", "dismiss", "no thanks", "maybe later", "not now",
-        "accept", "got it", "ok", "i agree", "accept all", "reject all",
-        "decline", "continue", "skip",
-      ];
-
-      // Try clicking close buttons / X buttons
-      const closeButtons = document.querySelectorAll(
-        '[aria-label="Close"], [aria-label="close"], .close, .dismiss, .modal-close, ' +
-        'button[data-dismiss], [class*="close"], [class*="dismiss"], [role="button"][aria-label*="close"]'
-      );
-      for (const btn of closeButtons) {
-        const rect = btn.getBoundingClientRect();
-        if (rect.width > 0 && rect.height > 0) {
-          btn.click();
-          return "Clicked close button";
-        }
-      }
-
-      // Try clicking buttons with dismiss text
-      const buttons = document.querySelectorAll("button, a, [role='button']");
-      for (const btn of buttons) {
-        const text = btn.textContent?.trim().toLowerCase() || "";
-        if (dismissTexts.some((d) => text === d || text.startsWith(d))) {
-          const rect = btn.getBoundingClientRect();
-          if (rect.width > 0 && rect.height > 0) {
-            btn.click();
-            return `Clicked "${btn.textContent.trim()}"`;
+      const visible = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+      const overlays = [...document.querySelectorAll(
+        '[role="dialog"], [aria-modal="true"], [class*="overlay"], [class*="modal"], [class*="popup"], [class*="banner"], [class*="cookie"], [id*="cookie"], [id*="consent"]'
+      )].filter(visible);
+      const dismiss = /^(close|dismiss|no,? thanks|maybe later|not now|got it|reject( all)?|decline( all)?|skip|×|✕)$/i;
+      const cookies = /^(accept( all)?( cookies)?|allow all( cookies)?)$/i;
+      for (const overlay of overlays) {
+        const about = overlay.innerText || "";
+        for (const button of overlay.querySelectorAll('button, a, [role="button"]')) {
+          const label = (button.getAttribute("aria-label") || button.innerText || "").trim();
+          if (!visible(button)) continue;
+          if (dismiss.test(label) || (/cookie/i.test(about) && cookies.test(label))) {
+            button.click();
+            return `Clicked "${label}"`;
           }
         }
       }
-
-      // Try removing fixed/sticky overlays
-      const overlays = document.querySelectorAll('[class*="overlay"], [class*="modal"], [class*="popup"], [class*="banner"]');
-      for (const overlay of overlays) {
-        const style = window.getComputedStyle(overlay);
-        if (style.position === "fixed" || style.position === "sticky") {
-          overlay.remove();
-          return "Removed overlay element";
-        }
-      }
-
       return null;
     });
-
     return dismissed || "No overlay found to dismiss";
-  }
-
-  // Switch to an iframe
-  async _switchToIframe(params) {
-    const frames = this.page.frames();
-    if (params.index !== undefined && frames[params.index]) {
-      // Can't reassign this.page to a frame, but can execute within it
-      return `Found ${frames.length} frames (use frame-aware selectors)`;
-    }
-    if (params.selector) {
-      const frameEl = this.page.frameLocator(params.selector);
-      return `Switched to iframe "${params.selector}"`;
-    }
-    return `Page has ${frames.length} frames`;
   }
 
   // ─── Rich page content for LLM — perception layer ──────────────────
 
   // Capture a snapshot for state change detection
   async captureState() {
-    return { url: this.getUrl(), title: await this.page?.title().catch(() => "") };
+    return { url: this.getUrl(), title: (await this.page?.title().catch(() => "")) || "" };
   }
 
-  // ─── Accessibility tree snapshot (BrowserOS-style) ─────────────────
-  // Uses Playwright's built-in a11y tree for robust element identification
-  // This is far more reliable than CSS selectors — survives class name changes, dynamic DOM
+  // Accessibility outline of controls and headings, without field contents.
   async getAccessibilitySnapshot() {
-    if (!this.page) return null;
-    try {
-      const snapshot = await this.page.accessibility.snapshot();
-      if (!snapshot) return null;
-
-      // Flatten the tree into a list of interactive elements with paths
-      const items = [];
-      const walk = (node, depth = 0) => {
-        if (!node) return;
-        const { role, name, value, checked, disabled, expanded, level, children } = node;
-
-        // Only include interactive/meaningful elements
-        const interactiveRoles = new Set([
-          "link", "button", "textbox", "searchbox", "combobox", "checkbox", "radio",
-          "menuitem", "tab", "option", "switch", "slider", "spinbutton",
-          "heading", "img", "listitem",
-        ]);
-
-        if (interactiveRoles.has(role) && name) {
-          let desc = `[${role}] "${name}"`;
-          if (value) desc += ` value="${value}"`;
-          if (checked !== undefined) desc += checked ? " [checked]" : " [unchecked]";
-          if (disabled) desc += " [disabled]";
-          if (expanded !== undefined) desc += expanded ? " [expanded]" : " [collapsed]";
-          if (level) desc += ` level=${level}`;
-          items.push(desc);
-        }
-
-        if (children) {
-          for (const child of children) {
-            if (items.length < 150) walk(child, depth + 1);
-          }
-        }
-      };
-      walk(snapshot);
-      return items;
-    } catch {
-      return null;
-    }
+    const snapshot = await this.page.locator("body").ariaSnapshot({ timeout: 3000 }).catch(() => "");
+    const wanted = /^- '?(link|button|textbox|searchbox|combobox|checkbox|radio|menuitem|tab|option|switch|slider|spinbutton|heading)\b/;
+    const editable = /^(- '?(?:textbox|searchbox|combobox|spinbutton)(?: "(?:[^"\\]|\\.)*")?(?: \[[^\]]*\])*).*$/;
+    return snapshot
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => wanted.test(line))
+      .map((line) => line.replace(editable, "$1").slice(2, 160))
+      .slice(0, 80);
   }
 
-  // Execute action with timeout and metrics tracking
-  async executeWithMetrics(action) {
-    const start = Date.now();
-    const type = action.type;
-    try {
-      // 60s timeout per action (BrowserOS uses 120s, we're faster)
-      const result = await Promise.race([
-        this.execute(action),
-        new Promise((_, reject) => setTimeout(() => reject(new Error(`Action "${type}" timed out after 60s`)), 60000)),
-      ]);
-      const duration = Date.now() - start;
-      return { result, metrics: { type, duration, success: true } };
-    } catch (err) {
-      const duration = Date.now() - start;
-      return { result: null, error: err, metrics: { type, duration, success: false, error: err.message } };
-    }
-  }
-
-  // ─── Compressed page content (TurboQuant-inspired) ──────────────────
-  //
-  // Compression philosophy from Google's TurboQuant:
-  //   Keep the "direction" (what it is, what it does) — drop the "magnitude" (verbose attributes)
-  //
-  // Old format: <button role="button" type="submit" name="login" aria-label="Sign In" [required]>Sign In</button>
-  //   = ~95 chars per element
-  //
-  // New format: btn "Sign In" [submit,req]
-  //   = ~25 chars per element = ~70% compression
-  //
-  // Additional savings:
-  //   - Dedup: skip elements with identical compressed representation
-  //   - Priority: on-screen elements first, offscreen last
-  //   - Differential: if _lastPageElements exists, mark unchanged elements as "="
-
+  // Compact page description for the model: `btn "Sign In" [submit,req]` instead of
+  // full markup. Field contents are reported only as "filled", never as values.
+  // Schema: t title, u URL, pt page type, h headings, el on-screen controls, off
+  // off-screen controls, sel select options, txt readable text, err visible errors.
   async getPageContent() {
     if (!this.page) return "";
     try {
-      const contentObj = await this.page.evaluate(() => {
+      const page = await this.page.evaluate(() => {
         function isVis(el) {
           if (!el) return false;
           const s = window.getComputedStyle(el);
@@ -1117,7 +787,6 @@ export class BrowserManager {
 
         const onscreen = [];
         const offscreen = [];
-        const bboxes = [];
         const seen = new Set(); // Dedup
 
         document.querySelectorAll(
@@ -1127,12 +796,12 @@ export class BrowserManager {
           const type = el.getAttribute("type") || "";
           if (type === "hidden" || !isVis(el)) return;
 
-          const text = (el.getAttribute("aria-label") || el.textContent?.trim() || "").slice(0, 60);
+          const text = (el.getAttribute("aria-label") || (tag === "textarea" ? "" : el.textContent?.trim()) || "").slice(0, 60);
           const ph = el.getAttribute("placeholder") || "";
           const name = el.getAttribute("name") || "";
           const role = el.getAttribute("role") || "";
           const href = el.getAttribute("href") || "";
-          const val = (tag === "input" || tag === "textarea" || tag === "select") ? (el.value || "").slice(0, 40) : "";
+          const filled = (tag === "input" || tag === "textarea") && Boolean(el.value) && !["checkbox", "radio", "submit", "button"].includes(type);
           const rect = el.getBoundingClientRect();
           const isOff = rect.bottom < 0 || rect.top > window.innerHeight;
 
@@ -1147,7 +816,7 @@ export class BrowserManager {
           if (el.hasAttribute("disabled") || el.getAttribute("aria-disabled") === "true") flags.push("off");
           if (el.hasAttribute("required") || el.getAttribute("aria-required") === "true") flags.push("req");
           if (el.checked) flags.push("chk");
-          if (val) flags.push(`v="${val}"`);
+          if (filled) flags.push("filled");
           if (href && tag === "a") flags.push(href.slice(0, 50));
 
           let desc = `${short} "${label}"`;
@@ -1161,10 +830,6 @@ export class BrowserManager {
             offscreen.push(desc);
           } else {
             onscreen.push(desc);
-            bboxes.push({
-              text: desc,
-              bbox: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
-            });
           }
         });
 
@@ -1251,7 +916,6 @@ export class BrowserManager {
         const step = bodyText.match(/step\s+(\d+)\s+of\s+(\d+)/i);
 
         return {
-          payload: JSON.stringify({
             t: title, u: url, pt, h,
             el: onscreen.slice(0, 80),
             off: offscreen.slice(0, 20),
@@ -1265,56 +929,102 @@ export class BrowserManager {
             scroll: Math.round(window.scrollY),
             ph: document.body.scrollHeight,
             vh: window.innerHeight,
-          }),
-          bboxes: bboxes.slice(0, 80)
         };
       });
       
-      this.interactiveElements = contentObj.bboxes;
-      const content = contentObj.payload;
-
-      // Enrich with Playwright APIs (outside evaluate)
-      const parsed = JSON.parse(content);
-      parsed.tabs = this.context?.pages()?.length || 1;
-
-      // Add accessibility tree — even more compressed than DOM elements
-      const a11y = await this.getAccessibilitySnapshot();
-      if (a11y && a11y.length > 0) {
-        parsed.a11y = a11y.slice(0, 80);
-      }
-
-      // Track for differential — store current element set for next comparison
-      const currentSet = new Set(parsed.el || []);
-      if (this._lastPageElements && this._lastPageElements.size > 0) {
-        const unchanged = [];
-        const added = [];
-        for (const e of currentSet) {
-          if (this._lastPageElements.has(e)) unchanged.push(e);
-          else added.push(e);
-        }
-        // If most elements unchanged, only send the diff
-        if (unchanged.length > added.length * 2 && unchanged.length > 10) {
-          parsed.el = added;
-          parsed.unchanged = unchanged.length;
-        }
-      }
-      this._lastPageElements = currentSet;
-
-      return JSON.stringify(parsed);
-    } catch {
-      return JSON.stringify({ title: "", url: this.getUrl(), headings: [], elements: [], meta: {} });
+      page.tabs = this.context.pages().length;
+      page.a11y = await this.getAccessibilitySnapshot();
+      return this.redact(JSON.stringify(page));
+    } catch (err) {
+      return JSON.stringify({ t: "", u: this.getUrl(), pt: "?", h: [], el: [], err: [`Page could not be read: ${err.message.split("\n")[0]}`] });
     }
   }
+}
 
-  async close() {
-    this.stopStreaming();
-    if (this._sessionSaveInterval) clearInterval(this._sessionSaveInterval);
-    await this.saveSessionState();
-    if (this.browser) {
-      await this.browser.close();
-      this.browser = null;
-      this.context = null;
-      this.page = null;
-    }
+// ─── Functions that run inside the page ──────────────────────────────
+
+function visibleTargets() {
+  const targets = [];
+  for (const el of document.querySelectorAll("a,button,input,textarea,select,[role='button'],[role='link'],[role='tab'],[role='menuitem'],[role='combobox'],[contenteditable='true']")) {
+    if (targets.length >= 80) break;
+    const rect = el.getBoundingClientRect();
+    if (rect.width < 1 || rect.height < 1 || rect.bottom < 0 || rect.right < 0 || rect.top > innerHeight || rect.left > innerWidth) continue;
+    if (getComputedStyle(el).visibility === "hidden") continue;
+    const text = el.getAttribute("aria-label") || el.getAttribute("placeholder") || (el.matches("input,textarea,select") ? el.name : el.innerText) || el.tagName.toLowerCase();
+    targets.push({ text: text.trim().slice(0, 60), bbox: { x: rect.x, y: rect.y, width: rect.width, height: rect.height } });
   }
+  return targets;
+}
+
+function describeTarget(node, { byKey, isClick, isPress }) {
+  const control = node.closest('button, a, input, select, textarea, label, [role="button"], [role="link"], [role="menuitem"]') || node;
+  const form = control.form || control.closest("form");
+  const isSubmitter = control.matches('button:not([type]), button[type="submit"], input[type="submit"], input[type="image"]');
+  const isTextArea = control.matches("textarea, [contenteditable]");
+  const submits = Boolean(form) && ((isClick && isSubmitter) || (byKey && !isTextArea));
+  const submitter = byKey && form && !isSubmitter
+    ? form.querySelector('button:not([type]), button[type="submit"], input[type="submit"]')
+    : control;
+  const name = (el) => (el?.getAttribute("aria-label") || (el?.matches("input[type=submit],input[type=button]") ? el.value : el?.innerText) || el?.getAttribute("title") || "").replace(/\s+/g, " ").trim().slice(0, 120);
+  const acts = isClick || (byKey && !isTextArea);
+  const method = (form?.getAttribute("method") || "").toLowerCase();
+  return {
+    label: acts ? name(submitter) : "",
+    // Enter in a message box usually sends it.
+    mayPost: isPress && isTextArea && (!form || method === "post"),
+    hook: acts ? [submitter?.id, submitter?.getAttribute("name"), submitter?.getAttribute("data-testid"), submitter?.getAttribute("class")].filter(Boolean).join(" ").slice(0, 300) : "",
+    submits,
+    method,
+    hasPassword: Boolean(form?.querySelector('input[type="password"]')),
+    paymentForm: Boolean(form?.querySelector('[autocomplete^="cc-"], [name*="card" i], iframe[src*="stripe" i]')),
+    secret: control.matches('input[type="password"], [autocomplete*="password"], [autocomplete="one-time-code"], [autocomplete^="cc-"]'),
+  };
+}
+
+function markLoginFields(id) {
+  const visible = (el) => {
+    const rect = el.getBoundingClientRect();
+    const style = getComputedStyle(el);
+    return rect.width > 0 && rect.height > 0 && style.display !== "none" && style.visibility !== "hidden";
+  };
+  const usernameSelector = 'input[type="email"], input[name="email"], input[name="username"], input[name="identifier"], input[name="session_key"], input[autocomplete~="email"], input[autocomplete~="username"]';
+  const passwords = [...document.querySelectorAll('input[type="password"]')].filter(visible);
+  const usernames = [...document.querySelectorAll(usernameSelector)].filter(visible);
+  const anchor = passwords[0] || usernames[0];
+  if (!anchor) return null;
+
+  // An email box alone is only a login on a page that is clearly about signing in.
+  if (!passwords.length) {
+    const isLoginPage = /\/(login|signin|sign-in|sign_in|auth|session|sso)(\/|\?|$)/i.test(location.href);
+    const heading = [...document.querySelectorAll("h1, h2, button, [type=submit]")].map((el) => el.innerText || el.value || "").join("\n");
+    if (!isLoginPage && !/^(sign in|log in|welcome back)\b/im.test(heading)) return null;
+  }
+  // New-password fields mean account creation, which the user should do directly.
+  if (passwords.length > 1 || passwords[0]?.autocomplete === "new-password") return null;
+
+  const container = anchor.closest("form") || anchor.closest("section, main, [role='main'], [role='dialog']") || document.body;
+  document.querySelectorAll("[data-surfagent-field]").forEach((el) => el.removeAttribute("data-surfagent-field"));
+  document.querySelectorAll("[data-surfagent-submit]").forEach((el) => el.removeAttribute("data-surfagent-submit"));
+
+  const inputs = [...container.querySelectorAll("input")].filter((el) =>
+    visible(el) && !el.disabled && !el.readOnly && ["text", "email", "tel", "number", "password"].includes(el.type));
+  const fields = inputs.map((el, index) => {
+    const fieldId = `${id}-${index}`;
+    el.setAttribute("data-surfagent-field", fieldId);
+    let kind = "text";
+    if (el.type === "password") kind = "password";
+    else if (el.autocomplete === "one-time-code" || /otp|code|2fa|token/i.test(el.name)) kind = "code";
+    else if (el.matches(usernameSelector) || (passwords.length && index === 0)) kind = "username";
+    if (kind === "password" || kind === "code") el.setAttribute("data-surfagent-secret", "");
+    const label = (el.getAttribute("aria-label") || el.labels?.[0]?.innerText || el.placeholder || "").trim().slice(0, 80);
+    const fallback = { password: "Password", username: "Email or username", code: "Verification code", text: el.name || "Field" };
+    return { id: fieldId, kind, label: label || fallback[kind], required: el.required || kind === "password" || kind === "username" };
+  });
+  if (!fields.length) return null;
+  const buttons = [...container.querySelectorAll('button, input[type="submit"], [role="button"]')].filter(visible);
+  const submit = buttons.find((el) => el.type === "submit" && /sign ?in|log ?in|continue|next|submit/i.test(el.innerText || el.value))
+    || buttons.find((el) => /^(sign ?in|log ?in|continue|next|submit)$/i.test((el.innerText || el.value || "").trim()))
+    || buttons.find((el) => el.type === "submit");
+  submit?.setAttribute("data-surfagent-submit", id);
+  return { fields };
 }
