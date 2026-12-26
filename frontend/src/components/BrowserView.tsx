@@ -53,8 +53,19 @@ export default function BrowserView({ frame, browserState, connectionState, isAc
     return () => observer.disconnect();
   }, [hasFrame]);
 
+  // Where a pointer is on the page itself, or null when it is outside.
+  const pagePoint = useCallback((e: { clientX: number; clientY: number }) => {
+    const img = imgRef.current;
+    const place = img && fitFrame(img);
+    if (!place) return null;
+    const box = img.getBoundingClientRect();
+    const x = Math.round((e.clientX - box.left - place.left) / place.scale);
+    const y = Math.round((e.clientY - box.top - place.top) / place.scale);
+    return x < 0 || x > img.naturalWidth || y < 0 || y > img.naturalHeight ? null : { x, y };
+  }, []);
+
   // Wheel events arrive much faster than the page can scroll, so they are merged.
-  const scroll = useRef({ delta: 0, sending: false });
+  const scroll = useRef<{ delta: number; sending: boolean; point: { x: number; y: number } | null }>({ delta: 0, sending: false, point: null });
   const flushScroll = useCallback(async () => {
     const state = scroll.current;
     if (state.sending) return;
@@ -62,7 +73,7 @@ export default function BrowserView({ frame, browserState, connectionState, isAc
     while (Math.abs(state.delta) >= 1) {
       const deltaY = Math.max(-5000, Math.min(5000, state.delta));
       state.delta = 0;
-      if (!(await onInput({ action: "scroll", deltaY }))) break;
+      if (!(await onInput({ action: "scroll", deltaY, ...state.point }))) state.delta = 0; // a later gesture must not replay this one
     }
     state.sending = false;
   }, [onInput]);
@@ -72,15 +83,19 @@ export default function BrowserView({ frame, browserState, connectionState, isAc
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       scroll.current.delta += e.deltaY;
+      scroll.current.point = pagePoint(e);
       void flushScroll();
     };
     surface.addEventListener("wheel", onWheel, { passive: false });
     return () => surface.removeEventListener("wheel", onWheel);
-  }, [isManualMode, flushScroll]);
+  }, [isManualMode, flushScroll, pagePoint]);
 
   // Dragging up and down with a finger scrolls the page. Sideways drags move the view itself.
   const drag = useRef({ y: 0, moved: 0 });
-  const onDragStart = (e: React.PointerEvent) => { drag.current = { y: e.clientY, moved: 0 }; };
+  const onDragStart = (e: React.PointerEvent) => {
+    drag.current = { y: e.clientY, moved: 0 };
+    scroll.current.point = pagePoint(e);
+  };
   const onDrag = (e: React.PointerEvent) => {
     if (e.pointerType !== "touch" || !e.isPrimary || !fit) return;
     const change = drag.current.y - e.clientY;
@@ -99,15 +114,11 @@ export default function BrowserView({ frame, browserState, connectionState, isAc
   }, [isManualMode]);
 
   const clickAt = (e: React.MouseEvent) => {
-    const img = imgRef.current;
-    const place = img && fitFrame(img);
-    if (!isManualMode || !usable || !place) return;
-    const box = img.getBoundingClientRect();
-    const x = Math.round((e.clientX - box.left - place.left) / place.scale);
-    const y = Math.round((e.clientY - box.top - place.top) / place.scale);
-    if (x < 0 || x > img.naturalWidth || y < 0 || y > img.naturalHeight) return;
+    const point = pagePoint(e);
+    if (!isManualMode || !usable || !point) return;
+    const box = imgRef.current!.getBoundingClientRect();
     setMark((previous) => ({ x: e.clientX - box.left, y: e.clientY - box.top, id: (previous?.id ?? 0) + 1 }));
-    void onInput({ action: "click", x, y });
+    void onInput({ action: "click", ...point });
   };
   const clickTarget = ({ bbox }: Target) => void onInput({
     action: "click", x: Math.max(0, Math.round(bbox.x + bbox.width / 2)), y: Math.max(0, Math.round(bbox.y + bbox.height / 2)),

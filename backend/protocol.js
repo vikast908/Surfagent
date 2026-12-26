@@ -21,7 +21,7 @@ const coordinate = number(0, 10000);
 const browserActions = {
   navigate: { url: text(4000) },
   click: { x: coordinate, y: coordinate },
-  scroll: { deltaY: number(-5000, 5000) },
+  scroll: { deltaY: number(-5000, 5000), x: optional(coordinate), y: optional(coordinate) },
   type: { text: text(MAX_TEXT_LENGTH, { min: 0 }) },
   press: { key: text(40) },
   switch_tab: { index: number(0, 200) },

@@ -15,7 +15,7 @@ export type ControlAction = "pause" | "resume" | "stop" | "takeover" | "handback
 export type BrowserInput =
   | { action: "navigate"; url: string }
   | { action: "click"; x: number; y: number }
-  | { action: "scroll"; deltaY: number }
+  | { action: "scroll"; deltaY: number; x?: number; y?: number }
   | { action: "type"; text: string }
   | { action: "press"; key: string }
   | { action: "switch_tab"; index: number };

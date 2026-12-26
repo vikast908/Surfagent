@@ -97,7 +97,7 @@ export default function Home() {
 
   // On small screens, show the pane that needs attention.
   const loginId = pending?.kind === "login" ? pending.loginId : null;
-  const approval = pending?.kind === "confirm" ? pending : null;
+  const approval = pending?.kind === "confirm" && status !== "stopping" ? pending : null;
   const approvalId = approval?.actionId;
   useEffect(() => {
     if (!loginId) return;
@@ -238,7 +238,7 @@ export default function Home() {
         <div className={`${isManualMode || mobileView === "chat" ? "hidden" : ""} lg:block col-start-1 row-start-2 lg:row-start-3 lg:col-start-3 min-h-0 min-w-0 overflow-y-auto`}>
           <StepFeed run={run} isActive={isActive} showReason={!approval} />
         </div>
-        {approval && <ApprovalSheet key={approval.actionId} request={approval} reason={run?.plan} disabled={!isConnected} onDecision={agent.decide} onStop={() => void control("stop")} />}
+        {approval && <ApprovalSheet key={approval.actionId} request={approval} reason={run?.plan} connectionState={connectionState} onDecision={agent.decide} onStop={() => void control("stop")} onReconnect={reconnect} />}
 
         <nav aria-label="View" className="lg:hidden col-start-1 row-start-4 flex bg-bg-surface">
           {(["chat", "browser"] as const).map((view) => (

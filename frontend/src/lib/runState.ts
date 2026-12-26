@@ -26,7 +26,7 @@ export interface RunView {
   memory: Memory | null;
   correction: string;
   takeoverReason: string;
-  // The last step the user was asked to approve.
+  // The step the user was asked to approve, until the agent moves on to another one.
   asked: ConfirmRequest | null;
   summary: RunSummary | null;
   lastEventAt: number;
@@ -79,7 +79,7 @@ function updateRun(run: RunView, event: RunEvent): RunView {
   switch (event.kind) {
     case "thinking": return { ...next, activity: event.content };
     case "stage": return { ...next, stage: event.stage };
-    case "plan": return { ...next, plan: event.content, correction: "" };
+    case "plan": return { ...next, plan: event.content, correction: "", asked: null };
     case "confidence": return { ...next, confidence: { level: event.level, risk: event.risk } };
     case "memory": return { ...next, memory: { pagesVisited: event.pagesVisited, keyFacts: event.keyFacts } };
     case "correction": return { ...next, correction: event.reason };
@@ -90,6 +90,7 @@ function updateRun(run: RunView, event: RunEvent): RunView {
       const known = run.steps.some((s) => s.id === step.id);
       return {
         ...next,
+        asked: event.id === run.asked?.actionId ? run.asked : null,
         activity: step.status === "running" ? step.detail : next.activity,
         steps: known ? run.steps.map((s) => (s.id === step.id ? step : s)) : [...run.steps, step],
       };

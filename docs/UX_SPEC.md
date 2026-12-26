@@ -1,7 +1,7 @@
-# SurfAgent — Production UX Specification (v2)
+# SurfAgent — Production UX Specification (v3)
 
 > **Status:** Canonical. Source of truth for every microinteraction, state, and animation.
-> All UI/UX work — human or AI — must conform. Supersedes v1.
+> All UI/UX work — human or AI — must conform. Supersedes v2.
 > **Workflow:** Any redesign/audit/critique starts with a short **UX Audit Plan**, then waits for
 > approval, before producing deliverables. (Established 2026-06-14.)
 > **Audience:** product + interaction designers and frontend engineers.
@@ -11,7 +11,7 @@
 > `lib/{protocol,runState,telemetry}.ts`, `app/globals.css`, `tailwind.config.ts`).
 > **Lineage:** `design.txt` ("Calm Intelligence v2") → this operational spec.
 
-**Current version: v3.0.** See §11 for what changed in each version.
+**Current version: v3.0.1.** See §11 for what changed in each version.
 
 ---
 
@@ -120,7 +120,7 @@ and draws its tick. 6 *Loading* the strap shows the stage and current action, wi
 below it. 7 *Success* "Task completed." with the step
 list and plans folded in, a green Done strap, and a tone. The answer is the strongest block of its run, and
 on small screens the strap has See answer, which scrolls to it. 8 *Failure* rejected: the draft stays in the box and a dismissible banner
-says why. Run error: red message in the chat. 9 *Recovery* edit and send again. A failed or unfinished run has Try
+says why. Run error: red message in the chat. 9 *Recovery* edit and send again. A failed, stopped or unfinished run has Try
 again on the strap, and any run can be repeated from History. 10 *Undo* Stop. 11 *Empty* three examples fill the box without sending. 12 *Offline* typing
 still works, sending is disabled, the draft is kept. 13 *Permission* sign-in (J5) and approval (J6).
 14 *Latency* 12s without an agent event shows "Still working"; screenshots don't count as progress.
@@ -144,7 +144,7 @@ Enter and Tab. 16 *Keyboard* keys go to the page only while the page itself has 
 activating a page control moves focus to the page so typing follows. `Tab` moves on
 through SurfAgent, `Esc` hands back, and Ctrl/Cmd/Alt shortcuts are left alone. 17 *Pointer* clicks use
 the displayed frame's own scale. 18 *Mobile* always switches to
-Browser. Dragging up or down scrolls the page, dragging sideways moves the view, pinching zooms, and a drag is never a
+Browser. Dragging up or down scrolls the part of the page under the finger, dragging sideways moves the view, pinching zooms, and a drag is never a
 click. The text bar covers typing.
 19 *Telemetry* `control_takeover`, `control_handback`. 20 *Return later* control is kept. After handing
 back, the agent reads the page again before acting.
@@ -177,7 +177,8 @@ a yellow sheet rises over the strap. The live page stays visible above it on eve
 that is what the user is deciding about. The sheet names the real control and the site, and gives the
 agent's reason, the risk and its confidence. When the agent used a code selector, the control's name is
 shown and the exact step is printed below. Any other description is shown exactly as the server sent it. Stop task is on the sheet, because the sheet covers the strap.
-On small screens everything except the live page is dimmed. Focus starts on Skip it; `Esc` skips. The
+On small screens everything except the live page is dimmed, the text scrolls when it is long, and the
+answers stay on screen. If the server can't be reached, the sheet offers Reconnect. Stopping closes it. Focus starts on Skip it; `Esc` skips. The
 approval covers one action on one target. If the page changes first, nothing happens and the agent
 plans again. It survives a page reload.
 
@@ -197,7 +198,7 @@ Every command shows as pending until the server confirms it, and failures appear
 - **Empty browser** — the blank page is covered by a sentence saying what will appear there.
 - **Theme** (Settings) — Auto, Light or Dark. Auto follows the system while the app is open.
 - **Macros / Saved logins / History** — separate loading, empty, damaged and ready states. A damaged file is never overwritten; the user can set it aside. Forms keep their contents until the save is confirmed.
-- **Edit login** — keeps the password when left blank; changing the site asks for it again.
+- **Edit login** — closing the form returns focus to the row's Edit button; keeps the password when left blank; changing the site asks for it again.
 - **Resize chat** — pointer drag or `←/→/Home/End`, 340 to 700px. Works when storage is blocked.
 - **Command palette** — `⌘/Ctrl+K`; closed while another dialog is open; the active option is announced and scrolled into view.
 
@@ -346,6 +347,10 @@ Flag any dead end, silent load, missing recovery, or motion-only meaning. Output
 production quality, not demo."*
 
 ## 11. Changelog
+- **v3.0.1 (2026-12-26):** Review fixes. The approval sheet leaves the live page visible on short phones, offers
+  Reconnect, and closes when the task is stopping. Scrolling moves the part of the page under the pointer. New
+  messages don't move the chat while the user reads older ones. See details opens the run that just ended. A
+  stopped task can be tried again, and Edit login returns focus to its row.
 - **v3.0 (2026-12-26):** Rebuilt the interface for people who aren't developers. One strap replaces the header
   status, the bar under the browser and the reasoning region, and its color says who has control. The live page
   runs at full width with steps and reasons below it. Approvals rise from the strap and leave the page

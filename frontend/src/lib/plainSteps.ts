@@ -3,7 +3,9 @@
 
 const SELECTOR = String.raw`(?:[#.][^"\s:]+|[^"\s]*\[[^\]]*\][^"\s:]*)`;
 const TAG = "(?:a|button|input|select|textarea|form|label|div|span|li|ul|td|tr|img|svg|nav|section)";
-const QUOTED_SELECTOR = new RegExp(`"(?:[#.][^"]*|${TAG}(?:[.#:][^"]*| > [^"]*)?|[^"\\s]*\\[[^\\]]*\\][^"]*)"`, "g");
+// Quotes may appear inside brackets, as in #list a[href="/x"].
+const REST = String.raw`(?:\[[^\]]*\]|[^"[])*`;
+const QUOTED_SELECTOR = new RegExp(`"(?:[#.]${REST}|${TAG}(?:[.#:]${REST}| > ${REST})?|[^"\\s[]*\\[[^\\]]*\\]${REST})"`, "g");
 
 const WORDING: [RegExp, string][] = [
   [/^Navigated to (?:https?:\/\/)?/, "Opened "],

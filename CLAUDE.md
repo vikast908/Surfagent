@@ -6,7 +6,7 @@ user supervises, takes over, and hands back.
 
 ## UI / UX work — READ THIS FIRST (non-negotiable)
 
-**`docs/UX_SPEC.md` (v2) is the canonical UX specification and the default UX operating system for
+**`docs/UX_SPEC.md` (v3) is the canonical UX specification and the default UX operating system for
 this project. Any change to the interface — new component, restyle, new interaction, animation, copy
 — MUST conform to it.**
 

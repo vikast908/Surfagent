@@ -7,6 +7,7 @@ test("steps read as plain words", () => {
     'Clicked on "Buy now"': 'Clicked "Buy now"',
     'Clicked on "#buy"': "Clicked an item on the page",
     'Click "[name="q"]"': "Click an item on the page",
+    'Click "#list a[href="/x"]": Nothing visible matches "#list a[href="/x"]"': "Click an item on the page: Nothing visible matches an item on the page",
     'Skipped: Click "#buy"': "Skipped: Click an item on the page",
     'Clicked on "button.buy"': "Clicked an item on the page",
     'Clicked "Form a group"': 'Clicked "Form a group"',

@@ -54,7 +54,7 @@ function describe({ run, isManualMode, isStalled, connectionState }: RunStrapPro
     case "incomplete": return { tone: "idle", icon: "warning", label: "Not finished", detail: `Ended after ${steps}. The chat has what it found.` };
     case "stopped": return { tone: "idle", icon: "stop", label: "Stopped", detail: `Ended after ${steps}.` };
     case "failed": return { tone: "failed", icon: "close", label: "Failed", detail: "The reason is in the chat." };
-    default: return { tone: "idle", label: "Ready", detail: "Describe a task to start." };
+    default: return { tone: "idle", icon: "play", label: "Ready", detail: "Describe a task to start." };
   }
 }
 
@@ -92,7 +92,7 @@ export default function RunStrap(props: RunStrapProps) {
           {connectionState === "disconnected" ? <Button tone="strapSolid" onClick={onReconnect}>Reconnect</Button> : (
             <>
               {ended && onSeeChat && <Button tone="strapSolid" className="lg:hidden" onClick={onSeeChat}>{ended === "completed" ? "See answer" : "See details"}</Button>}
-              {(ended === "failed" || ended === "incomplete") && <Button tone={onSeeChat ? "strap" : "strapSolid"} disabled={!isConnected} onClick={() => onRetry(run!.goal)}>Try again</Button>}
+              {ended && ended !== "completed" && <Button tone={onSeeChat ? "strap" : "strapSolid"} disabled={!isConnected} onClick={() => onRetry(run!.goal)}>Try again</Button>}
               {status === "running" && <Button tone="strap" busy={busy === "pause"} disabled={!isConnected} onClick={() => onControl("pause")}>Pause</Button>}
               {status === "paused" && <Button tone="strapSolid" busy={busy === "resume"} disabled={!isConnected} onClick={() => onControl("resume")}>Resume</Button>}
               {isManualMode

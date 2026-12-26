@@ -87,7 +87,7 @@ const Message = memo(function Message({ message, plans, answer }: { message: Cha
   }
   if (answer) {
     return (
-      <div data-answer className={`flex items-start gap-2 pl-4 pr-1.5 py-1.5 rounded-card ${answer === "done" ? "bg-field-done text-on-done" : "bg-bg-elevated text-text-primary"}`}>
+      <div data-answer={message.id} className={`flex items-start gap-2 pl-4 pr-1.5 py-1.5 rounded-card ${answer === "done" ? "bg-field-done text-on-done" : "bg-bg-elevated text-text-primary"}`}>
         <p className="flex-1 min-w-0 py-1.5 text-lg font-medium whitespace-pre-wrap break-words">{message.content}</p>
         <CopyButton text={message.content} className={answer === "done" ? "text-on-done" : ""} />
       </div>
@@ -156,7 +156,9 @@ export default function ChatPanel({ messages, draft, onDraftChange, onSubmit, on
   const showLatest = useCallback((behavior: ScrollBehavior) => {
     const node = scrollRef.current;
     if (!node) return;
-    const answer = lastId?.endsWith("-end") && Array.from(node.querySelectorAll("[data-answer]")).pop();
+    // Only the run that just ended counts. One without an answer scrolls to its last message.
+    const runId = lastId?.endsWith("-end") ? lastId.slice(0, -"end".length) : null;
+    const answer = runId && Array.from(node.querySelectorAll<HTMLElement>("[data-answer]")).find((el) => el.dataset.answer!.startsWith(runId));
     const start = answer ? node.scrollTop + answer.getBoundingClientRect().top - node.getBoundingClientRect().top - 20 : Infinity;
     node.scrollTo({ top: Math.min(start, node.scrollHeight), behavior });
   }, [lastId]);
@@ -174,16 +176,20 @@ export default function ChatPanel({ messages, draft, onDraftChange, onSubmit, on
   useEffect(() => { if (revealCount) showLatestRef.current("auto"); }, [revealCount]);
 
   // Nothing can scroll while the chat is hidden, so it catches up when it is shown again.
-  const seenId = useRef(lastId);
+  const lastIdRef = useRef(lastId);
+  lastIdRef.current = lastId;
   useEffect(() => {
+    let isShown = true;
+    let seenId = lastIdRef.current;
     const observer = new ResizeObserver(([entry]) => {
-      const isShown = entry.contentRect.width > 0;
-      if (isShown && seenId.current !== lastId) showLatest("auto");
-      if (isShown) seenId.current = lastId;
+      const wasShown = isShown;
+      isShown = entry.contentRect.width > 0;
+      if (wasShown && !isShown) seenId = lastIdRef.current;
+      if (!wasShown && isShown && seenId !== lastIdRef.current) showLatestRef.current("auto");
     });
     observer.observe(scrollRef.current!);
     return () => observer.disconnect();
-  }, [lastId, showLatest]);
+  }, []);
 
   useEffect(() => {
     const input = inputRef.current;

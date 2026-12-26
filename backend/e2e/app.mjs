@@ -214,15 +214,19 @@ test("pairing links: a refused address is named instead of blaming the link or t
 });
 
 test("pairing links: a failure is still shown if an earlier session connects first", async () => {
-  let release, answer;
+  let release, answer, open;
   const released = new Promise((resolve) => { release = resolve; });
   const answered = new Promise((resolve) => { answer = resolve; });
+  // The link has to arrive after the earlier session starts connecting.
+  const opened = new Promise((resolve) => { open = resolve; });
   await page.routeWebSocket(`ws://localhost:${WS_PORT}/`, (ws) => {
+    open();
     const server = ws.connectToServer();
     server.onMessage(async (message) => { await released; ws.send(message); });
   });
   await page.route("**/session", async (route) => { await answered; await route.continue(); });
   await page.reload();
+  await opened;
   const posted = page.waitForRequest("**/session");
   await page.goto(`${UI}/#pair=wrong`);
   await posted;
@@ -290,22 +294,55 @@ test("approval: focus starts on Skip, Tab stays inside, and nothing happens befo
 });
 
 test("approval on a phone: the page stays in view and every answer is on screen", async () => {
+  for (const viewport of [{ width: 390, height: 640 }, { width: 320, height: 568 }]) {
+    await page.context().close();
+    await open({ viewport, hasTouch: true });
+    const buy = { ...act("click", { selector: "#buy" }), plan: "The item matches everything that was asked for, so the next step is to buy it. ".repeat(4) };
+    plan = [act("goto", { url: `${siteUrl}/shop` }), buy, finish];
+    await send("buy it");
+    await page.getByRole("alertdialog").waitFor();
+    await page.waitForTimeout(400);
+    const sheet = await page.getByRole("alertdialog").boundingBox();
+    const live = await page.getByTestId("browser-surface").boundingBox();
+    assert.equal(sheet.width, viewport.width);
+    assert.ok(live.height > 100 && live.y + live.height <= sheet.y + 1, `the sheet covers the page at ${viewport.width}px`);
+    for (const name of ["Skip it", "I'll do it", "Approve", "Stop task"]) {
+      const box = await button(name).boundingBox();
+      assert.ok(box.y >= sheet.y && box.y + box.height <= viewport.height, name);
+    }
+    await button("Skip it").click();
+    assert.equal((await finished("buy it")).status, "completed");
+    assert.equal(await browser.page.title(), "Shop");
+  }
+});
+
+test("approval offers a way back when the server can't be reached, and closes when the task is stopped", async () => {
   await page.context().close();
-  await open({ viewport: { width: 390, height: 640 }, hasTouch: true });
+  const context = await chrome.newContext({ viewport: { width: 1280, height: 800 } });
+  page = await context.newPage();
+  page.setDefaultTimeout(8000);
+  await page.clock.install();
+  let down = false, current;
+  await page.routeWebSocket(`ws://localhost:${WS_PORT}/`, (ws) => {
+    if (down) return void ws.close();
+    current = ws;
+    ws.connectToServer();
+  });
+  await page.goto(`${UI}/#pair=${auth.code}`);
+  await connected();
   plan = [act("goto", { url: `${siteUrl}/shop` }), act("click", { selector: "#buy" }), finish];
   await send("buy it");
-  await page.getByRole("alertdialog").waitFor();
-  await page.waitForTimeout(400);
-  const sheet = await page.getByRole("alertdialog").boundingBox();
-  const live = await page.getByTestId("browser-surface").boundingBox();
-  assert.equal(sheet.width, 390);
-  assert.ok(live.height > 100 && live.y + live.height <= sheet.y, "the sheet covers the page");
-  for (const name of ["Skip it", "I'll do it", "Approve"]) {
-    const box = await button(name).boundingBox();
-    assert.ok(box.y >= 0 && box.y + box.height <= 640, name);
-  }
-  await button("Skip it").click();
-  assert.equal((await finished("buy it")).status, "completed");
+  const dialog = page.getByRole("alertdialog");
+  await dialog.waitFor();
+  down = true;
+  await current.close();
+  const reconnect = dialog.getByRole("button", { name: "Reconnect" });
+  for (let i = 0; i < 40 && !(await reconnect.count()); i++) { await page.clock.runFor(10000); await page.waitForTimeout(30); }
+  down = false;
+  await reconnect.click();
+  await dialog.getByRole("button", { name: "Stop task" }).click();
+  await dialog.waitFor({ state: "detached" });
+  assert.equal((await finished("buy it")).status, "stopped");
   assert.equal(await browser.page.title(), "Shop");
 });
 
@@ -319,6 +356,7 @@ test("a task can be stopped from the chat on a phone", async () => {
   await button("Take control").click();
   await button("Hand back").waitFor();
   assert.equal((await button("Stop").boundingBox()).x, before.x, "Stop moved when control changed");
+  await button("Chat").click();
   await button("Stop").click();
   await page.getByText("Task stopped.").waitFor({ state: "attached" });
 });
@@ -327,7 +365,11 @@ test("manual control on a phone: the page is shown, a finger scrolls it, and a d
   await page.context().close();
   await open({ viewport: { width: 390, height: 844 }, hasTouch: true });
   await browser.page.goto(`${siteUrl}/shop`);
-  await browser.page.evaluate(() => { document.body.style.height = "4000px"; });
+  await browser.page.evaluate(() => {
+    document.body.style.height = "4000px";
+    document.body.style.minWidth = "100%";
+    document.documentElement.onclick = () => { document.title = "CLICKED"; };
+  });
   await button("Take control").click();
   const surface = page.getByTestId("browser-surface");
   await surface.waitFor();
@@ -344,6 +386,20 @@ test("manual control on a phone: the page is shown, a finger scrolls it, and a d
   await browser.settled();
   assert.ok(await browser.page.evaluate(() => scrollY) > 200);
   assert.equal(await browser.page.title(), "Shop");
+
+  // A pane inside the page scrolls when the finger is on it, wherever the last click was.
+  await browser.page.evaluate(() => {
+    document.body.innerHTML = '<div style="height:100vh"><div style="height:30vh">Header</div><div id="pane" style="height:70vh;overflow:auto"><div style="height:5000px">List</div></div></div>';
+    document.body.style.height = "auto";
+  });
+  await browser.page.mouse.move(5, 5);
+  const list = box.y + box.height * 0.8;
+  await touch("touchStart", list);
+  for (let step = 1; step <= 10; step++) await touch("touchMove", list - step * 20);
+  await touch("touchEnd");
+  await page.waitForTimeout(500);
+  await browser.settled();
+  assert.ok(await browser.page.evaluate(() => document.querySelector("#pane").scrollTop) > 200);
   await button("Done").click();
   await button("Take control").waitFor();
 });
@@ -373,6 +429,42 @@ test("a finished task on a phone leads to its answer, and an unfinished one can 
   await button("Try again").click();
   await button("See answer").waitFor();
   assert.equal(app.controller.run.instruction, "two");
+
+  // A run without an answer leads to its own ending, not to an earlier answer.
+  plan = [hang];
+  await button("Chat").click();
+  await send("three");
+  await button("Stop").click();
+  await button("See details").click();
+  await page.waitForTimeout(300);
+  const ending = await page.getByText("Task stopped.").last().boundingBox();
+  assert.ok(ending.y > 56 && ending.y < 844, `the ending is at ${ending.y}`);
+  await button("Browser").click();
+  plan = [finish];
+  await button("Try again").click();
+  assert.equal((await finished("three")).status, "completed");
+});
+
+test("reading older messages isn't interrupted", async () => {
+  const facts = Array.from({ length: 40 }, (_, i) => `Row ${i}`).join("\n");
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const next = act("extract_data", { key: "second", data: facts });
+  plan = [act("extract_data", { key: "first", data: facts }), act("extract_data", { key: "more", data: facts }), async () => { await gate; return next; }, finish];
+  await send("read");
+  await page.getByRole("region", { name: /Found on/ }).nth(1).waitFor();
+  await page.waitForTimeout(600);
+  // The conversation's container is what scrolls.
+  const chat = page.getByRole("log").locator("xpath=../..");
+  const top = () => chat.evaluate((node) => node.scrollTop);
+  const start = await top();
+  assert.ok(start > 100, "the chat isn't long enough to scroll");
+  await chat.evaluate((node) => { node.scrollTop = 40; });
+  await page.waitForTimeout(200);
+  release();
+  await finished("read");
+  await page.waitForTimeout(600);
+  assert.equal(await top(), 40);
 });
 
 test("closing a panel or a form keeps keyboard focus", async () => {
@@ -382,6 +474,19 @@ test("closing a panel or a form keeps keyboard focus", async () => {
   assert.equal(await page.evaluate(() => document.activeElement.textContent), "Add macro");
   await button("Back to chat").click();
   assert.equal(await page.evaluate(() => document.activeElement.textContent), "Macros");
+
+  await button("Settings").click();
+  for (const site of ["one.example", "two.example"]) {
+    await button("Add login").click();
+    await page.getByLabel("Site", { exact: true }).fill(site);
+    await page.getByLabel("Username or email", { exact: true }).fill("a@b.c");
+    await page.getByLabel("Password").fill("hunter22-secret");
+    await button("Save login").click();
+    await button(`Edit login for ${site}`).waitFor();
+  }
+  await button("Edit login for two.example").click();
+  await button("Cancel").click();
+  assert.equal(await page.evaluate(() => document.activeElement.getAttribute("aria-label")), "Edit login for two.example");
 });
 
 test("sign-in on a phone is visible, validates, and leaves no password behind", async () => {

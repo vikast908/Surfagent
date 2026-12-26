@@ -61,12 +61,15 @@ function useSubmit() {
   return { busy, error, submit };
 }
 
-// Focus goes to the button that opens a form when the form closes.
-function useReturnFocus(isOpen: boolean) {
+// Focus goes back to the button that opened a form when the form closes. The returned ref is for
+// the Add button, which is gone while a form is open.
+function useReturnFocus(isOpen: boolean, opener?: HTMLElement | null) {
   const ref = useRef<HTMLButtonElement>(null);
   const wasOpen = useRef(isOpen);
+  const openerRef = useRef(opener);
+  if (isOpen) openerRef.current = opener;
   useEffect(() => {
-    if (wasOpen.current && !isOpen) ref.current?.focus();
+    if (wasOpen.current && !isOpen) (openerRef.current?.isConnected ? openerRef.current : ref.current)?.focus();
     wasOpen.current = isOpen;
   }, [isOpen]);
   return ref;
@@ -108,8 +111,8 @@ export function SettingsPanel({ logins, isConnected, request, notify, confirm, s
   logins: { status: ListStatus; items: SavedLogin[] }; isConnected: boolean; request: Request; notify: (message: string) => void; confirm: Confirm;
   soundEnabled: boolean; onSoundChange: (on: boolean) => void; theme: Theme; onThemeChange: (theme: Theme) => void; onClearSession: () => void;
 }) {
-  const [form, setForm] = useState<{ editing: SavedLogin | null } | null>(null);
-  const addRef = useReturnFocus(Boolean(form));
+  const [form, setForm] = useState<{ editing: SavedLogin | null; opener?: HTMLElement } | null>(null);
+  const addRef = useReturnFocus(Boolean(form), form?.opener);
   const remove = useRemove(request, notify);
   return (
     <>
@@ -142,7 +145,7 @@ export function SettingsPanel({ logins, isConnected, request, notify, confirm, s
                 <p className="font-semibold text-text-primary truncate">{hostOf(login.origin)}</p>
                 <p className="text-text-muted truncate">{login.username || "No username"}</p>
               </div>
-              <IconButton icon="edit" label={`Edit login for ${hostOf(login.origin)}`} disabled={!isConnected} onClick={() => setForm({ editing: login })} />
+              <IconButton icon="edit" label={`Edit login for ${hostOf(login.origin)}`} disabled={!isConnected} onClick={(e) => setForm({ editing: login, opener: e.currentTarget })} />
               <IconButton icon="trash" danger label={`Delete login for ${hostOf(login.origin)}`} disabled={!isConnected} onClick={() => confirm({
                 title: `Delete the login for ${hostOf(login.origin)}?`, body: "The saved username and password are removed and can't be restored.",
                 confirmLabel: "Delete login", danger: true, onConfirm: () => remove("vault_delete", { id: login.id }),
