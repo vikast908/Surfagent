@@ -45,3 +45,13 @@ test("a finished run is announced once and leaves no step running", () => {
 test("unreadable saved chats are ignored", () => {
   for (const raw of [null, "", "{", "[]", '{"messages":5}']) assert.equal(parseSaved(raw), null);
 });
+
+test("an approved name isn't used for a later takeover", () => {
+  const pending = { kind: "confirm" as const, runId: "r1", actionId: "a1", description: 'Click "#go" — "Buy now"', origin: "x", risk: "", confidence: "high" };
+  const event = (seq: number, body: object) => ({ type: "run_event", runId: "r1", seq, at: seq, ...body }) as AgentAction;
+  let state = agentReducer(initialState, event(1, { kind: "task", content: "buy" }));
+  state = agentReducer(state, { type: "run_status", runId: "r1", goal: "buy", status: "waiting", pending });
+  assert.match(agentReducer(state, event(2, { kind: "takeover", reason: 'You took over: Click "#go"' })).run!.takeoverReason, /Buy now/);
+  state = agentReducer(state, event(2, { kind: "action", id: "a2", action: "click", status: "running", detail: 'Click "#next"' }));
+  assert.match(agentReducer(state, event(3, { kind: "takeover", reason: 'Stuck on "#go"' })).run!.takeoverReason, /#go/);
+});

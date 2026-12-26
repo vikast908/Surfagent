@@ -1,41 +1,30 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { CSSProperties } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import BrowserView from "@/components/BrowserView";
 import ChatPanel from "@/components/ChatPanel";
 import CommandPalette from "@/components/CommandPalette";
 import type { Command } from "@/components/CommandPalette";
-import { ApprovalDialog, ConfirmDialog } from "@/components/dialogs";
+import { ApprovalSheet, ConfirmDialog } from "@/components/dialogs";
 import type { ConfirmOptions } from "@/components/dialogs";
 import LoginPrompt from "@/components/LoginPrompt";
 import PairingScreen from "@/components/PairingScreen";
 import { HistoryPanel, MacrosPanel, SettingsPanel } from "@/components/panels";
-import RunDetails from "@/components/RunDetails";
-import { Button, IconButton } from "@/components/ui";
+import RunStrap from "@/components/RunStrap";
+import StepFeed from "@/components/StepFeed";
+import { Button, Icon, IconButton } from "@/components/ui";
 import { useAgent } from "@/context/AgentContext";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
-import type { RunStatus } from "@/lib/protocol";
 import { readStored, writeStored } from "@/lib/storage";
 import { T, track } from "@/lib/telemetry";
 
 type PanelName = "history" | "macros" | "settings";
-const PANELS: { name: PanelName; label: string; icon: "history" | "macro" | "settings" }[] = [
-  { name: "history", label: "History", icon: "history" },
-  { name: "macros", label: "Macros", icon: "macro" },
-  { name: "settings", label: "Settings", icon: "settings" },
+const PANELS: { name: PanelName; label: string }[] = [
+  { name: "history", label: "History" },
+  { name: "macros", label: "Macros" },
+  { name: "settings", label: "Settings" },
 ];
-const STATUS: Record<RunStatus, { label: string; dot: string }> = {
-  running: { label: "Running", dot: "bg-accent-text" },
-  paused: { label: "Paused", dot: "bg-warning" },
-  waiting: { label: "Needs your answer", dot: "bg-warning" },
-  takeover: { label: "You have control", dot: "bg-warning" },
-  stopping: { label: "Stopping", dot: "bg-warning" },
-  completed: { label: "Completed", dot: "bg-success" },
-  incomplete: { label: "Not finished", dot: "bg-warning" },
-  stopped: { label: "Stopped", dot: "bg-text-muted" },
-  failed: { label: "Failed", dot: "bg-error" },
-};
 const MIN_CHAT_WIDTH = 340;
 const MAX_CHAT_WIDTH = 700;
 const clampWidth = (width: number) => Math.max(MIN_CHAT_WIDTH, Math.min(MAX_CHAT_WIDTH, width));
@@ -49,17 +38,27 @@ function UndoToast({ onUndo, onDone }: { onUndo: () => void; onDone: () => void 
     return () => clearTimeout(timer);
   }, [held, onDone]);
   return (
-    <div className="fixed inset-x-0 top-4 z-toast flex justify-center pointer-events-none">
+    <div className="fixed inset-x-0 top-14 z-toast flex justify-center pointer-events-none">
       <div role="status" onMouseEnter={() => setHeld(true)} onMouseLeave={() => setHeld(false)} onFocus={() => setHeld(true)} onBlur={() => setHeld(false)}
-        className="flex items-center gap-3 pl-4 pr-1 py-1 pointer-events-auto rounded-btn bg-bg-elevated border border-border-strong text-sm text-text-primary shadow-overlay animate-slide-in">
+        className="flex items-center gap-3 pl-4 pr-1 py-1 pointer-events-auto rounded-card bg-bg-surface text-sm font-medium text-text-primary shadow-overlay animate-slide-in">
         Chat cleared <Button onClick={() => { onUndo(); onDone(); }}>Undo</Button>
       </div>
     </div>
   );
 }
 
+function Banner({ onDismiss, children }: { onDismiss?: () => void; children: ReactNode }) {
+  return (
+    <div role="alert" className="flex items-center gap-2.5 min-h-control pl-4 pr-2 py-1 text-sm text-error bg-error/10 border-b border-error/40 animate-slide-in">
+      <Icon name="warning" className="w-5 h-5" />
+      <span className="flex-1 min-w-0 break-words">{children}</span>
+      {onDismiss && <IconButton icon="close" label="Dismiss" onClick={onDismiss} />}
+    </div>
+  );
+}
+
 function useChatWidth() {
-  const [width, setWidth] = useState(460);
+  const [width, setWidth] = useState(400);
   useEffect(() => {
     const saved = Number(readStored("surfagent_chatwidth"));
     if (saved) setWidth(clampWidth(saved));
@@ -88,6 +87,7 @@ export default function Home() {
   const [draft, setDraft] = useState("");
   const [panel, setPanel] = useState<PanelName | null>(null);
   const [mobileView, setMobileView] = useState<"chat" | "browser">("chat");
+  const [revealCount, setRevealCount] = useState(0);
   const [confirmation, setConfirmation] = useState<ConfirmOptions | null>(null);
   const [canUndoClear, setCanUndoClear] = useState(false);
   const hideUndo = useCallback(() => setCanUndoClear(false), []);
@@ -97,8 +97,24 @@ export default function Home() {
 
   // On small screens, show the pane that needs attention.
   const loginId = pending?.kind === "login" ? pending.loginId : null;
-  useEffect(() => { if (loginId) setMobileView("chat"); }, [loginId]);
-  useEffect(() => { if (status === "takeover") setMobileView("browser"); }, [status]);
+  const approval = pending?.kind === "confirm" && status !== "stopping" ? pending : null;
+  const approvalId = approval?.actionId;
+  useEffect(() => {
+    if (!loginId) return;
+    setPanel(null);
+    setMobileView("chat");
+  }, [loginId]);
+  useEffect(() => { if (isManualMode || approvalId) setMobileView("browser"); }, [isManualMode, approvalId]);
+
+  const seeAnswer = () => {
+    setPanel(null);
+    setMobileView("chat");
+    setRevealCount((count) => count + 1);
+  };
+  const closePanel = () => {
+    document.getElementById(`open-${panel}`)?.focus();
+    setPanel(null);
+  };
 
   const draftRef = useRef(draft);
   draftRef.current = draft;
@@ -136,7 +152,7 @@ export default function Home() {
     confirmLabel: "Clear and restart", danger: true, onConfirm: () => void control("clear_session"),
   }), [control]);
 
-  const { theme, reconnect } = agent;
+  const { isDark, reconnect } = agent;
   const macroItems = agent.macros.items;
   const hasMessages = agent.messages.length > 0;
   const commands = useMemo<Command[]>(() => {
@@ -153,72 +169,53 @@ export default function Home() {
     PANELS.forEach(({ name, label }) => add(true, name, "Open", label, () => { setPanel(name); setMobileView("chat"); }));
     add(hasMessages, "export", "Chat", "Export chat", exportChat);
     add(hasMessages, "clear", "Chat", "Clear chat", askToClear);
-    add(true, "theme", "Settings", theme === "dark" ? "Use light theme" : "Use dark theme", () => setTheme(theme === "dark" ? "light" : "dark"));
+    add(true, "theme", "Settings", isDark ? "Use light theme" : "Use dark theme", () => setTheme(isDark ? "light" : "dark"));
     add(connectionState === "disconnected", "reconnect", "Connection", "Reconnect", reconnect);
     macroItems.forEach((macro) => add(isConnected, `macro-${macro.id}`, "Macro", `Run ${macro.title}`, () => runMacro(macro.prompt)));
     return list;
-  }, [isConnected, status, isActive, isManualMode, hasMessages, theme, connectionState, macroItems, control, askToRestart, exportChat, askToClear, setTheme, reconnect, runMacro]);
+  }, [isConnected, status, isActive, isManualMode, hasMessages, isDark, connectionState, macroItems, control, askToRestart, exportChat, askToClear, setTheme, reconnect, runMacro]);
 
   if (connectionState === "unpaired") return <PairingScreen onPair={agent.pair} error={agent.pairError} />;
 
-  const connectionLabel = { connecting: "Connecting", reconnecting: "Reconnecting", disconnected: "Disconnected", connected: "Ready" }[connectionState];
-  const badge = !isConnected
-    ? { label: connectionLabel, dot: "bg-error" }
-    : isManualMode ? STATUS.takeover : status ? STATUS[status] : { label: connectionLabel, dot: "bg-success" };
-  const approval = pending?.kind === "confirm" ? pending : null;
+  const views = {
+    history: <HistoryPanel history={agent.history} isConnected={isConnected} request={agent.request} notify={setNotice} onRun={rerun} />,
+    macros: <MacrosPanel macros={agent.macros} isConnected={isConnected} request={agent.request} notify={setNotice} confirm={setConfirmation} onRun={runMacro} />,
+    settings: (
+      <SettingsPanel logins={agent.logins} isConnected={isConnected} request={agent.request} notify={setNotice} confirm={setConfirmation}
+        soundEnabled={agent.soundEnabled} onSoundChange={agent.setSoundEnabled} theme={agent.theme} onThemeChange={setTheme} onClearSession={askToClearSession} />
+    ),
+  };
+  const inChat = mobileView === "chat" ? "flex" : "hidden";
+  const inBrowser = mobileView === "browser" ? "flex" : "hidden";
 
   return (
-    <div className="h-dvh flex flex-col bg-bg overflow-hidden">
+    <div style={{ "--chat-width": `${chat.width}px` } as CSSProperties} className="h-dvh flex flex-col bg-bg overflow-hidden">
       <a href="#main-content" className="skip-link">Skip to content</a>
       {canUndoClear && <UndoToast onUndo={undoClearChat} onDone={hideUndo} />}
       <CommandPalette commands={commands} suspended={Boolean(approval)} />
-      {approval ? (
-        <ApprovalDialog key={approval.actionId} request={approval} disabled={!isConnected} onDecision={agent.decide} />
-      ) : confirmation && (
+      {!approval && confirmation && (
         <ConfirmDialog {...confirmation} onCancel={() => setConfirmation(null)} onConfirm={() => { setConfirmation(null); confirmation.onConfirm(); }} />
       )}
 
-      {!online ? (
-        <p role="alert" className="px-4 py-2 text-center text-xs text-error bg-error/10 border-b border-error/40">You&apos;re offline. Websites won&apos;t load until your network is back.</p>
-      ) : connectionState === "disconnected" && (
-        <div role="alert" className="flex items-center justify-center gap-3 px-4 py-1 text-xs text-error bg-error/10 border-b border-error/40">
-          Can&apos;t reach the agent server. <Button onClick={reconnect}>Reconnect</Button>
-        </div>
-      )}
-      {agent.pairError && (
-        <div role="alert" className="flex items-center gap-3 pl-4 pr-2 py-1 text-xs text-error bg-error/10 border-b border-error/40">
-          <span className="flex-1 min-w-0 break-words">{agent.pairError}</span>
-          <IconButton icon="close" label="Dismiss" onClick={agent.dismissPairError} />
-        </div>
-      )}
-      {agent.notice && (
-        <div role="alert" className="flex items-center gap-3 pl-4 pr-2 py-1 text-xs text-error bg-error/10 border-b border-error/40">
-          <span className="flex-1 min-w-0 break-words">{agent.notice}</span>
-          <IconButton icon="close" label="Dismiss" onClick={() => setNotice(null)} />
-        </div>
-      )}
+      {!online && <Banner>You&apos;re offline. Websites won&apos;t load until your network is back.</Banner>}
+      {agent.pairError && <Banner onDismiss={agent.dismissPairError}>{agent.pairError}</Banner>}
+      {agent.notice && <Banner onDismiss={() => setNotice(null)}>{agent.notice}</Banner>}
 
-      <main id="main-content" className="flex flex-col lg:flex-row flex-1 min-h-0">
-        <div style={{ "--chat-width": `${chat.width}px` } as CSSProperties}
-          className={`${mobileView === "chat" ? "flex" : "hidden"} lg:flex flex-col flex-1 lg:flex-none lg:w-chat min-h-0 min-w-0`}>
-          <header className="flex items-center gap-1 px-4 py-2 border-b border-border-subtle">
-            <h1 className="text-sm font-semibold text-text-primary">SurfAgent</h1>
-            <p role="status" className="flex items-center gap-1.5 ml-2 mr-auto text-xs text-text-secondary">
-              <span aria-hidden="true" className={`w-2 h-2 rounded-full ${badge.dot}`} />{badge.label}
-            </p>
-            {PANELS.map(({ name, label, icon }) => (
-              <IconButton key={name} icon={icon} label={label} active={panel === name} aria-expanded={panel === name} onClick={() => setPanel(panel === name ? null : name)} />
-            ))}
+      <main id="main-content" className="grid flex-1 min-h-0 grid-cols-1 grid-rows-phone lg:grid-cols-desk lg:grid-rows-desk">
+        <div className={`${inChat} lg:flex col-start-1 row-start-1 row-span-2 lg:row-span-3 flex-col min-h-0 min-w-0 bg-bg-surface`}>
+          <header className="flex flex-shrink-0 items-center justify-between gap-2 pl-4 pr-1 sm:pr-2 py-2 border-b border-border-subtle">
+            <h1 className="text-lg font-bold font-wide text-text-primary">SurfAgent</h1>
+            <div role="group" aria-label="Open" className="flex">
+              {PANELS.map(({ name, label }) => (
+                <button key={name} id={`open-${name}`} type="button" aria-expanded={panel === name} onClick={() => setPanel(panel === name ? null : name)}
+                  className={`min-h-control px-1 min-[360px]:px-2.5 text-sm font-medium rounded-btn transition-colors duration-150 ${panel === name ? "bg-bg-elevated text-text-primary" : "text-text-secondary hover:text-text-primary hover:bg-bg-elevated"}`}>
+                  {label}
+                </button>
+              ))}
+            </div>
           </header>
-          {panel === "history" && <HistoryPanel history={agent.history} isConnected={isConnected} request={agent.request} notify={setNotice} onRun={rerun} />}
-          {panel === "macros" && <MacrosPanel macros={agent.macros} isConnected={isConnected} request={agent.request} notify={setNotice} confirm={setConfirmation} onRun={runMacro} />}
-          {panel === "settings" && (
-            <SettingsPanel logins={agent.logins} isConnected={isConnected} request={agent.request} notify={setNotice} confirm={setConfirmation}
-              soundEnabled={agent.soundEnabled} onSoundChange={agent.setSoundEnabled} theme={theme} onThemeChange={setTheme} onClearSession={askToClearSession} />
-          )}
-          {run && !panel && !loginId && <RunDetails run={run} isActive={isActive} />}
-          <ChatPanel messages={agent.messages} liveSteps={isActive ? run!.steps : []} draft={draft} onDraftChange={setDraft} onSubmit={submitTask}
-            onClear={askToClear} onExport={exportChat} isConnected={isConnected} isSending={agent.busy === "task"}>
+          <ChatPanel messages={agent.messages} draft={draft} onDraftChange={setDraft} onSubmit={submitTask} onClear={askToClear} onExport={exportChat}
+            isConnected={isConnected} isSending={agent.busy === "task"} panel={panel && views[panel]} onClosePanel={closePanel} isLocked={Boolean(loginId)} revealCount={revealCount}>
             {pending?.kind === "login" && (
               <LoginPrompt key={pending.loginId} request={pending} disabled={!isConnected} onSubmit={agent.submitLogin} onChoose={agent.chooseLogin} onTakeOver={() => void control("takeover")} />
             )}
@@ -227,17 +224,26 @@ export default function Home() {
 
         <div role="separator" aria-orientation="vertical" aria-label="Resize chat" tabIndex={0} {...chat.handle}
           aria-valuemin={MIN_CHAT_WIDTH} aria-valuemax={MAX_CHAT_WIDTH} aria-valuenow={chat.width}
-          className="hidden lg:block w-2 flex-shrink-0 border-x border-border-subtle bg-bg-surface cursor-col-resize touch-none transition-colors duration-150 hover:bg-accent/40" />
+          className="hidden lg:block row-start-1 lg:row-span-3 lg:col-start-2 bg-border-subtle cursor-col-resize touch-none transition-colors duration-150 hover:bg-accent-text focus-visible:bg-accent-text" />
 
-        <div className={`${mobileView === "browser" ? "flex" : "hidden"} lg:flex flex-1 min-h-0 min-w-0 p-2`}>
-          <BrowserView frame={agent.frame} browserState={agent.browser.state} connectionState={connectionState} run={run} isActive={isActive}
-            isManualMode={isManualMode} isStalled={agent.isStalled} busy={agent.busy} onControl={control} onInput={agent.sendInput} onRestart={askToRestart} onReconnect={reconnect} />
+        <div className={`${inBrowser} lg:flex col-start-1 row-start-1 ${isManualMode ? "max-lg:row-span-2" : ""} lg:col-start-3 min-h-0 min-w-0`}>
+          <BrowserView frame={agent.frame} browserState={agent.browser.state} connectionState={connectionState} isActive={isActive}
+            isManualMode={isManualMode} isLocked={Boolean(approval)} onControl={control} onInput={agent.sendInput} onRestart={askToRestart} />
         </div>
+        <div className="col-start-1 row-start-3 lg:row-start-2 lg:col-start-3 min-w-0">
+          <RunStrap run={run} isActive={isActive} isManualMode={isManualMode} isStalled={agent.isStalled} connectionState={connectionState}
+            browserState={agent.browser.state} busy={agent.busy} onControl={(action) => void control(action)} onReconnect={reconnect}
+            onRetry={rerun} onSeeChat={mobileView === "browser" ? seeAnswer : undefined} />
+        </div>
+        <div className={`${isManualMode || mobileView === "chat" ? "hidden" : ""} lg:block col-start-1 row-start-2 lg:row-start-3 lg:col-start-3 min-h-0 min-w-0 overflow-y-auto`}>
+          <StepFeed run={run} isActive={isActive} showReason={!approval} />
+        </div>
+        {approval && <ApprovalSheet key={approval.actionId} request={approval} reason={run?.plan} connectionState={connectionState} onDecision={agent.decide} onStop={() => void control("stop")} onReconnect={reconnect} />}
 
-        <nav aria-label="View" className="lg:hidden flex border-t border-border-strong bg-bg-surface">
+        <nav aria-label="View" className="lg:hidden col-start-1 row-start-4 flex bg-bg-surface">
           {(["chat", "browser"] as const).map((view) => (
             <button key={view} type="button" aria-pressed={mobileView === view} onClick={() => setMobileView(view)}
-              className={`flex-1 min-h-touch text-sm font-semibold border-t-2 ${mobileView === view ? "border-accent text-text-primary" : "border-transparent text-text-secondary"}`}>
+              className={`flex-1 min-h-touch text-sm font-semibold border-t-2 transition-colors duration-150 ${mobileView === view ? "border-accent-text text-text-primary" : "border-transparent text-text-secondary"}`}>
               {view === "chat" ? "Chat" : "Browser"}
             </button>
           ))}

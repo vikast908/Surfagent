@@ -4,44 +4,67 @@
 
 /* Design tokens as RGB channels so Tailwind's opacity modifiers work.
    Text tokens keep at least 4.5:1 on every background token, including tints. */
-:root, [data-theme="dark"] {
-  color-scheme: dark;
-  --bg: 11 15 20;
-  --bg-surface: 17 24 39;
-  --bg-elevated: 31 41 55;
-  --border-subtle: 42 51 64;
-  --border-strong: 75 86 104;
-  --text-primary: 229 231 235;
-  --text-secondary: 180 188 200;
-  --text-muted: 154 163 178;
-  --accent: 79 70 229;
-  --accent-hover: 67 56 202;
-  --accent-text: 165 180 252;
+:root, [data-theme="light"] {
+  color-scheme: light;
+  --bg: 235 242 238;
+  --bg-surface: 255 255 255;
+  --bg-elevated: 224 234 229;
+  --border-subtle: 205 219 212;
+  --border-strong: 118 138 129;
+  --text-primary: 14 32 26;
+  --text-secondary: 50 71 63;
+  --text-muted: 72 92 84;
+  --accent: 11 84 64;
+  --accent-hover: 6 62 47;
+  --accent-text: 11 84 64;
   --on-accent: 255 255 255;
-  --danger: 185 28 28;
-  --danger-hover: 153 27 27;
-  --success: 74 222 128;
-  --error: 252 135 135;
-  --warning: 251 191 36;
-  --scrim: 0 0 0;
-  --shadow-overlay: 0 16px 40px rgb(0 0 0 / 0.5);
+  --danger: 170 28 28;
+  --danger-hover: 138 20 20;
+  --success: 11 94 62;
+  --error: 160 26 26;
+  --warning: 112 68 0;
+  --scrim: 6 26 20;
+  --shadow-overlay: 0 18px 44px rgb(6 26 20 / 0.28);
+
+  /* Fields of the strap: who has control. The same in both themes. */
+  --field-agent: 11 84 64;
+  --field-you: 28 74 186;
+  --field-needs: 255 196 46;
+  --field-failed: 160 26 26;
+  --on-field: 255 255 255;
+  --on-needs: 38 28 0;
+  --field-done: 196 233 214;
+  --on-done: 6 58 43;
+
+  /* The live page's place while nothing is open. */
+  --screen: 14 32 26;
+  --on-screen: 234 242 238;
 }
 
-[data-theme="light"] {
-  color-scheme: light;
-  --bg: 246 248 251;
-  --bg-surface: 255 255 255;
-  --bg-elevated: 237 241 246;
-  --border-subtle: 225 230 237;
-  --border-strong: 160 170 185;
-  --text-primary: 17 24 39;
-  --text-secondary: 59 67 81;
-  --text-muted: 80 89 105;
-  --accent-text: 67 56 202;
-  --success: 22 101 52;
-  --error: 170 24 24;
-  --warning: 133 60 10;
-  --shadow-overlay: 0 16px 40px rgb(17 24 39 / 0.2);
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: 10 23 19;
+  --bg-surface: 17 35 29;
+  --bg-elevated: 28 50 42;
+  --border-subtle: 38 61 53;
+  --border-strong: 104 134 122;
+  --text-primary: 234 242 238;
+  --text-secondary: 192 209 201;
+  --text-muted: 160 181 172;
+  --accent: 20 116 88;
+  --accent-hover: 15 96 72;
+  --accent-text: 128 224 187;
+  --danger: 185 34 34;
+  --danger-hover: 153 27 27;
+  --success: 128 224 187;
+  --error: 255 158 150;
+  --warning: 255 208 102;
+  --scrim: 0 0 0;
+  --shadow-overlay: 0 18px 44px rgb(0 0 0 / 0.5);
+  --field-agent: 16 100 76;
+  --field-done: 26 66 53;
+  --on-done: 198 240 221;
+  --screen: 4 12 9;
 }
 
 * {
@@ -52,20 +75,84 @@
 body {
   background: rgb(var(--bg));
   color: rgb(var(--text-primary));
+  caret-color: rgb(var(--accent-text));
+}
+h1, h2, h3 { text-wrap: balance; }
+/* The wide cut is kept for titles and the state on the strap. */
+.font-wide { font-stretch: 116%; letter-spacing: -0.01em; }
+::selection { background: rgb(var(--field-needs)); color: rgb(var(--on-needs)); }
+
+/* In the base layer, so a control whose container shows the ring can turn its own off. */
+@layer base {
+  :focus-visible {
+    outline: 2px solid rgb(var(--accent-text));
+    outline-offset: 2px;
+  }
 }
 
-:focus-visible {
-  outline: 2px solid rgb(var(--accent-text));
-  outline-offset: 2px;
+/* The strap under the live page. Its whole field says who has control. */
+.strap {
+  --strap: var(--bg-surface);
+  --on-strap: var(--text-primary);
+  background-color: rgb(var(--strap));
+  color: rgb(var(--on-strap));
 }
+.strap[data-tone="agent"] { --strap: var(--field-agent); --on-strap: var(--on-field); }
+.strap[data-tone="you"] { --strap: var(--field-you); --on-strap: var(--on-field); }
+.strap[data-tone="needs"] { --strap: var(--field-needs); --on-strap: var(--on-needs); }
+.strap[data-tone="failed"] { --strap: var(--field-failed); --on-strap: var(--on-field); }
+.strap[data-tone="done"] { --strap: var(--field-done); --on-strap: var(--on-done); }
+.strap-solid { background-color: rgb(var(--on-strap)); color: rgb(var(--strap)); }
+.strap-solid:hover { background-color: rgb(var(--on-strap) / 0.88); }
+.strap :focus-visible { outline-color: rgb(var(--on-strap)); }
+
+/* The colour the strap had before, wiped away to show control changing hands. */
+.strap-wipe {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  clip-path: inset(0 0 0 100%);
+  animation: strap-wipe 320ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@keyframes strap-wipe { from { clip-path: inset(0); } }
 
 @keyframes spin-slow { to { transform: rotate(360deg); } }
 .animate-spin-slow { animation: spin-slow 1.5s linear infinite; }
 
 @keyframes slide-in {
-  from { opacity: 0; transform: translateY(4px); }
+  from { opacity: 0; transform: translateY(6px); }
 }
-.animate-slide-in { animation: slide-in 200ms ease-out; }
+.animate-slide-in { animation: slide-in 200ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+
+@keyframes sheet-up {
+  from { transform: translateY(100%); }
+}
+.animate-sheet-up { animation: sheet-up 260ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+
+/* A finished step draws its tick. */
+@keyframes draw-tick { from { stroke-dashoffset: 24; } }
+.animate-tick path { stroke-dasharray: 24; animation: draw-tick 220ms ease-out; }
+
+/* Marks where a click landed, because the next frame can take half a second. */
+.click-mark {
+  position: absolute;
+  width: 28px;
+  height: 28px;
+  margin: -14px 0 0 -14px;
+  border-radius: 9999px;
+  border: 3px solid rgb(var(--field-you));
+  background: rgb(var(--field-you) / 0.2);
+  pointer-events: none;
+  animation: click-mark 200ms ease-out forwards;
+}
+@keyframes click-mark { to { opacity: 0; transform: scale(0.4); } }
+
+/* Two tones, because the page behind it can be any color. */
+.page-target:focus-visible {
+  outline: 3px solid rgb(var(--field-you));
+  outline-offset: 0;
+  box-shadow: 0 0 0 5px rgb(var(--on-field));
+}
 
 /* Visible only when focused (WCAG 2.4.1). */
 .skip-link {

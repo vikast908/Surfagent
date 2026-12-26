@@ -1,7 +1,7 @@
-# SurfAgent — Production UX Specification (v2)
+# SurfAgent — Production UX Specification (v3)
 
 > **Status:** Canonical. Source of truth for every microinteraction, state, and animation.
-> All UI/UX work — human or AI — must conform. Supersedes v1.
+> All UI/UX work — human or AI — must conform. Supersedes v2.
 > **Workflow:** Any redesign/audit/critique starts with a short **UX Audit Plan**, then waits for
 > approval, before producing deliverables. (Established 2026-06-14.)
 > **Audience:** product + interaction designers and frontend engineers.
@@ -11,7 +11,7 @@
 > `lib/{protocol,runState,telemetry}.ts`, `app/globals.css`, `tailwind.config.ts`).
 > **Lineage:** `design.txt` ("Calm Intelligence v2") → this operational spec.
 
-**Current version: v2.2.** See §11 for what changed in each version.
+**Current version: v3.0.1.** See §11 for what changed in each version.
 
 ---
 
@@ -52,7 +52,11 @@ freeze; a blanked frame on restart), (b) **missing recovery/undo** (clear-chat w
 and (c) **power-user + a11y ceilings** (no command palette, no history recall, no focus trap, no skip
 link). v2 closes all of these on the frontend; what remains (§10) needs backend event support.
 
-**Verdict:** evolve, don't rebuild. No surface should be removed. One feature is over-scoped vs.
+**v3 update:** v2 fixed the behavior but still looked like a developer tool: a dark chat with a small
+browser beside it, 12px text, 32px controls and the same status shown in three places. v3 is for anyone
+who has a web errand. It keeps every behavior and rebuilds how it looks and where things are.
+
+**The v2 verdict was:** evolve, don't rebuild. No surface should be removed. One feature is over-scoped vs.
 value and is flagged for *simplification not deletion* (per-character manual typing — §7).
 
 ## 2. Problems found (prioritized) — and disposition
@@ -73,6 +77,36 @@ value and is flagged for *simplification not deletion* (per-character manual typ
 
 ## 3. Redesigned microinteraction system
 
+### Layout and color
+**One strap says who has control.** It sits under the live page and holds the state, the goal, the
+current step and every run control. Nothing else repeats the state. Its whole field changes color:
+
+| Field | Meaning | Labels |
+|---|---|---|
+| green (`--field-agent`) | the agent is working | Working |
+| blue (`--field-you`) | the user has control | You have control |
+| yellow (`--field-needs`) | an answer is needed | Needs you |
+| pale green (`--field-done`) | finished | Done |
+| red (`--field-failed`) | failed or unreachable | Failed, Disconnected |
+| surface | nothing is moving | Ready, Paused, Stopping, Stopped, Not finished, Connecting, Reconnecting |
+
+- **Wide screens (1024px and up):** the task column on the left (400px, resizable), and on the right the
+  live page at full width, the strap, then the steps and the reason for them. The page gives up height
+  first, so the strap is always visible.
+- **Smaller screens:** Chat or Browser fills the screen. The strap stays above the Chat/Browser switch,
+  so Pause, Take control and Stop work from both.
+- **History, Macros and Settings** take the place of the conversation. The task box stays. The same
+  button, or Back to chat, closes them.
+- **While the user has control on a small screen**, the page takes the steps' place and fills the height,
+  so its controls are big enough to tap.
+- **Outside the strap**, green marks the primary action and links. Yellow is only used when the user has
+  to act. Text selection also uses it.
+  The finished green also marks the answer. The connect screen uses the solid accent. The empty
+  browser is dark, like a screen that is off, because green would say the agent is working.
+- **Wording:** steps are shown in plain words (`lib/plainSteps.ts`): no code selectors, milliseconds or
+  pixel counts. The exact step is in the tooltip. Approvals follow the stricter rule in J6.
+- **Theme:** follows the system until Light or Dark is chosen in Settings.
+
 Two formats. **3a** runs the flagship journeys through all 20 dimensions. **3b** is the compact
 catalog for every remaining action. Status: ✅ shipped · 🟡 partial · 🔵 backend-dependent.
 
@@ -80,12 +114,14 @@ catalog for every remaining action. Status: ✅ shipped · 🟡 partial · 🔵 
 
 **J1 · Submit a task**
 1 *Trigger* `Enter` or Send. 2 *Intent* "do this in the browser." 3 *Response* `task` request; the run
-starts when the server accepts it. 4 *Feedback* Send shows a spinner, then the message appears and the
-status reads Running. 5 *Motion* new panels 200ms `animate-slide-in`. 6 *Loading* live step list plus one
-status line under the browser (stage and current action). 7 *Success* "Task completed." with the step
-list folded in, plus a tone. 8 *Failure* rejected: the draft stays in the box and a dismissible banner
-says why. Run error: red message in the chat. 9 *Recovery* edit and send again, or run again from
-History. 10 *Undo* Stop. 11 *Empty* three examples fill the box without sending. 12 *Offline* typing
+starts when the server accepts it. 4 *Feedback* Send shows a spinner, then the task appears as a heading
+and the strap reads Working. 5 *Motion* the strap wipes to green (`strap-wipe`); each new step slides in
+and draws its tick. 6 *Loading* the strap shows the stage and current action, with the newest step first
+below it. 7 *Success* "Task completed." with the step
+list and plans folded in, a green Done strap, and a tone. The answer is the strongest block of its run, and
+on small screens the strap has See answer, which scrolls to it. 8 *Failure* rejected: the draft stays in the box and a dismissible banner
+says why. Run error: red message in the chat. 9 *Recovery* edit and send again. A failed, stopped or unfinished run has Try
+again on the strap, and any run can be repeated from History. 10 *Undo* Stop. 11 *Empty* three examples fill the box without sending. 12 *Offline* typing
 still works, sending is disabled, the draft is kept. 13 *Permission* sign-in (J5) and approval (J6).
 14 *Latency* 12s without an agent event shows "Still working"; screenshots don't count as progress.
 15 *Accessibility* labelled textarea, errors linked with `aria-describedby`, conversation is `role="log"`.
@@ -97,9 +133,9 @@ open request.
 
 **J2 · Take control and hand back**
 1 *Trigger* Take control, the palette, or a blocker. 2 *Intent* "let me do this part." 3 *Response* the
-server waits for the current agent action to finish, then gives control. 4 *Feedback* warning ring,
-crosshair, and a status line naming the reason. A blocker is only mentioned when there is one.
-5 *Motion* none. 6 *Loading* the button shows a spinner until control is granted. 7 *Success* the user
+server waits for the current agent action to finish, then gives control. 4 *Feedback* a blue strap
+and frame, a crosshair, and the reason on the strap. Each click leaves a mark where it landed. A blocker is only mentioned when there is one.
+5 *Motion* `strap-wipe`, `click-mark`. 6 *Loading* the button shows a spinner until control is granted. 7 *Success* the user
 drives the page. 8 *Failure* a refused action appears in the banner. 9 *Recovery* Hand back or `Esc` on
 the page. 10 *Undo* hand back. 11 *Empty* n/a. 12 *Offline* page input is disabled. 13 *Permission* the
 server refuses page input while the agent has control. 14 *Latency* frames about every 500ms.
@@ -107,7 +143,9 @@ server refuses page input while the agent has control. 14 *Latency* frames about
 Enter and Tab. 16 *Keyboard* keys go to the page only while the page itself has focus, and
 activating a page control moves focus to the page so typing follows. `Tab` moves on
 through SurfAgent, `Esc` hands back, and Ctrl/Cmd/Alt shortcuts are left alone. 17 *Pointer* clicks use
-the displayed frame's own scale. 18 *Mobile* switches to Browser; the text bar covers typing.
+the displayed frame's own scale. 18 *Mobile* always switches to
+Browser. Dragging up or down scrolls the part of the page under the finger, dragging sideways moves the view, pinching zooms, and a drag is never a
+click. The text bar covers typing.
 19 *Telemetry* `control_takeover`, `control_handback`. 20 *Return later* control is kept. After handing
 back, the agent reads the page again before acting.
 
@@ -116,8 +154,8 @@ stops the current run, waits until it has released the browser, then starts the 
 refuses, the draft stays.
 
 **J4 · Connection loss** — Backoff 1s to 10s, 12 tries, with a 10s pong deadline so half-open sockets
-are noticed. The status reads Reconnecting and the last frame is dimmed, not blanked. Unconfirmed
-commands fail with a message. After the last try, Reconnect is in the banner, the browser pane and the
+are noticed. The strap reads Reconnecting and the last frame is dimmed, not blanked. Unconfirmed
+commands fail with a message. After the last try, the strap turns red and holds Reconnect, which is also in the
 palette. Being offline has its own text. A browser that isn't paired sees the connect screen.
 Opening a link that no longer works shows the reason there, and a new link pasted into the same tab
 connects without a reload. While the app is reconnecting or disconnected, the reason appears in the
@@ -129,28 +167,38 @@ connected.
 **J5 · Sign in** — The card names the site and shows its real fields by type. One matching saved login is
 used automatically; several are offered as choices. Matching is by exact origin. Saving is off by
 default. Missing fields get their own message and focus. If filling fails, or the site asks again, the
-card stays open and says so. "Sign in myself" gives control. On small screens the app switches to Chat.
+card stays open and says so. "Sign in myself" gives control. The first field or saved login takes focus and
+the task box is locked, so a password can't be typed where it would be readable. An open panel closes and
+small screens switch to Chat, so the card can't be missed.
 Values never reach the model, logs, saved chat or telemetry.
 
 **J6 · Approve a step** — Before a purchase, deletion, submission or other step that is hard to undo,
-the dialog names the action, the real control and the site. Focus starts on Skip it; `Esc` skips. The
+a yellow sheet rises over the strap. The live page stays visible above it on every screen size, because
+that is what the user is deciding about. The sheet names the real control and the site, and gives the
+agent's reason, the risk and its confidence. When the agent used a code selector, the control's name is
+shown and the exact step is printed below. Any other description is shown exactly as the server sent it. Stop task is on the sheet, because the sheet covers the strap.
+On small screens everything except the live page is dimmed, the text scrolls when it is long, and the
+answers stay on screen. If the server can't be reached, the sheet offers Reconnect. Stopping closes it. Focus starts on Skip it; `Esc` skips. The
 approval covers one action on one target. If the page changes first, nothing happens and the agent
 plans again. It survives a page reload.
 
 ### 3b. Compact catalog (every other action)
 Every command shows as pending until the server confirms it, and failures appear in the banner.
 
-- **Pause / Resume / Stop** — shown only when they apply. Stop reads "Stopping" until the browser is free.
-- **Restart browser** — confirm; keeps site sign-ins; the frame dims until the new browser is ready; a failure offers Restart again.
+- **Pause / Resume / Stop** — shown only when they apply. Stop reads "Stopping" until the browser is free, and stays in one place when the other buttons change.
+- **Restart browser** — a labelled button after the address, because an arrow icon reads as reloading the page; confirm; keeps site sign-ins; the frame dims until the new browser is ready; a failure offers Restart again.
 - **Clear cookies and sign-ins** (Settings) — confirm; restarts signed out; saved logins are kept.
 - **Switch tab / open address** — roving tab focus with `←/→/Home/End`; available with control or when no task runs.
 - **Copy message** — icon and accessible name change to Copied, or say the copy failed.
 - **Export chat** — JSON download of the visible chat.
 - **Clear chat** — confirm, then an 8s Undo that pauses on hover and focus. The run, open requests and History are untouched, and Undo keeps messages that arrived since.
 - **Steps** — folded into the final message with done, failed and skipped counts.
-- **Agent reasoning / What the agent did** — one collapsible region: plan, confidence, risk and corrections while running, actions and pages afterwards.
+- **Steps and reasons** — always open under the strap: steps (newest first) beside the plan, risk, corrections and confidence while running, and the pages visited afterwards. Before the first task it explains how the user stays in charge.
+- **Extracted data** — a titled result card in the chat, with Copy.
+- **Empty browser** — the blank page is covered by a sentence saying what will appear there.
+- **Theme** (Settings) — Auto, Light or Dark. Auto follows the system while the app is open.
 - **Macros / Saved logins / History** — separate loading, empty, damaged and ready states. A damaged file is never overwritten; the user can set it aside. Forms keep their contents until the save is confirmed.
-- **Edit login** — keeps the password when left blank; changing the site asks for it again.
+- **Edit login** — closing the form returns focus to the row's Edit button; keeps the password when left blank; changing the site asks for it again.
 - **Resize chat** — pointer drag or `←/→/Home/End`, 340 to 700px. Works when storage is blocked.
 - **Command palette** — `⌘/Ctrl+K`; closed while another dialog is open; the active option is announced and scrolled into view.
 
@@ -169,6 +217,7 @@ the run, its open request and recent events.
 ### 4.3 Dialogs
 One at a time, approval first. Focus is set once on open, `Tab` stays inside, `Esc` cancels, and focus
 returns to the opener. The safe choice has initial focus for anything destructive or hard to undo.
+Approval is a sheet over the strap, not a centered box, and only the task column is dimmed.
 
 ### 4.4 Notices
 Command failures use the dismissible banner (`role="alert"`). The only toast is Undo.
@@ -182,9 +231,10 @@ skipped state, and stored lists have a damaged state.
 
 | Component | default | hover | pressed | focus | loading | disabled | success | warning | error | empty | partial | offline | syncing | stale | updating | completed |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| Task input | ✅ | ✅ | ✅ | ✅(ring) | — | ✅ | — | — | — | ✅(examples) | — | ✅(disabled+banner) | — | — | — | — |
+| Task input | ✅ | ✅ | ✅ | ✅(ring) | — | ✅ | — | — | ✅(message) | ✅(examples) | — | ✅(draft kept, Send disabled) | — | — | — | — |
 | Send button | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | — | — | — | — | ✅ | — | — | — | — |
-| Control buttons | ✅ | ✅ | ✅ | ✅ | — | (gated) | ✅(success tint) | ✅(warn) | ✅(error) | — | — | ✅(banner) | — | — | — | — |
+| Strap | ✅(Ready) | — | — | — | ✅(spinner) | — | ✅(Done) | ✅(Needs you) | ✅(Failed) | ✅(Ready) | ✅(Not finished) | ✅(Reconnect) | ✅(Reconnecting) | ✅(stall) | ✅(Stopping) | ✅ |
+| Control buttons | ✅ | ✅ | ✅ | ✅ | ✅(spinner) | (gated) | — | — | ✅(banner) | — | — | ✅(disabled) | — | — | — | — |
 | Browser frame | ✅ | — | — | ✅(manual) | ✅(spinner) | — | — | ✅(manual) | ✅(failed + Restart) | ✅(blank page) | — | ✅(dimmed) | — | ✅(stall) | ✅(restarting) | ✅ |
 | Step item | ✅ | ✅ | — | ✅ | ✅(spin) | ✅(no-detail) | ✅(✓) | — | ✅(✗) | — | — | — | — | ✅(muted past) | ✅ | ✅ |
 | Dialog | ✅ | ✅ | ✅ | ✅(trap) | — | — | — | ✅(danger) | ✅(danger) | — | — | — | — | — | — | — |
@@ -195,19 +245,24 @@ skipped state, and stored lists have a damaged state.
 ## 5. Motion & timing
 
 ### 5.1 Duration tokens
-`150ms` color changes on hover, focus and press · `200ms` entrances · `1.5s` spinner loop.
+`150ms` hover, focus and press · `200ms` entrances and click mark · `220ms` tick · `260ms` sheet ·
+`320ms` strap · `1.5s` spinner loop.
 
 ### 5.2 Easing tokens
-`ease-out` entrances · linear loops. **Banned:** spring, bounce, overshoot (`design.txt §8`).
+`ease-out` entrances · `cubic-bezier(0.2, 0.8, 0.2, 1)` strap and sheet · linear loops. **Banned:** spring, bounce, overshoot (`design.txt §8`).
 
 ### 5.3 Animation table (duration · easing · trigger · purpose). If it's not here, it doesn't ship.
 | Class | Dur | Easing | Trigger | Purpose |
 |---|---|---|---|---|
 | `animate-slide-in` | 200ms | out | panel, dialog, sign-in card, Undo toast | orient: where content arrived |
 | `animate-spin-slow` | 1.5s loop | linear | pending command, running step | loading |
-| `transition-colors` | 150ms | standard | hover, focus, press | feedback: interactivity |
+| `strap-wipe` | 320ms | settle | the strap's field changes | explain change: control moved to someone else |
+| `animate-sheet-up` | 260ms | settle | an approval opens | orient: the question comes from the strap |
+| `animate-tick` | 220ms | out | a step finishes | confirm |
+| `click-mark` | 200ms | out | a click on the page in manual control | reduce latency: the next frame can take 500ms |
+| `transition` + `active:translate-y-px` | 150ms | standard | hover, focus, press | feedback: interactivity |
 
-Only `transform`, `opacity` and colors animate. Scripted scrolling checks `prefers-reduced-motion`.
+Only `transform`, `opacity`, `clip-path`, the tick's stroke and colors animate. Scripted scrolling checks `prefers-reduced-motion`.
 
 **Reject list:** bounce/spring; parallax; hover scale-ups; non-state "card lift"; confetti on
 completion (success = quiet pill + tone); loops on idle/static content; staggers >50ms/item or on
@@ -231,17 +286,22 @@ motion is enforced globally and is a **release gate** — the end-state must be 
 
 ## 8. Accessibility (WCAG 2.2)
 - **Focus visible** (2.4.7): global 2px `accent-text` ring, 2px offset; never removed without replacement.
+  Over the live page the ring has two tones, because the page can be any color.
 - **Focus order + trap** (2.4.3): dialogs/palette trap Tab and **restore focus to the trigger** on close.
+  Panels and their forms do the same.
 - **Skip link** (2.4.1): "Skip to content" → `#main-content`.
 - **Status messages** (4.1.3): conversation `role="log"`; run status `role="status"`; failures `role="alert"`.
 - **Name/role/value** (4.1.2): every control has an accessible name; tabs `role="tablist"` roving
   tabindex; resize `role="separator"` with `aria-valuenow`; manual view `role="application"`.
-- **Target size** (2.5.8): controls are at least 32px, and 44px in the mobile switcher and palette.
+- **Target size** (2.5.8): controls are at least 40px, and 44px in the mobile switcher and palette. Below
+  360px wide, header buttons are narrower but keep the 40px height. Stop is set apart from its neighbors.
+- **Text size:** nothing is smaller than 13px. Interface text is 15px and answers are 18px.
 - **Reduced motion** (2.3.3) and **reduced transparency**: honored; meaning never relies on motion or
   translucency alone (state always also carried by color + icon + text).
 - **Color is never the only signal** (1.4.1): status = color **and** text **and** icon.
 - **Forms** (1.3.1, 3.3.x): labels, correct `type`/`autoComplete`, field-level messages.
-- **Contrast** (1.4.3): at least 4.5:1 for all text in both themes, checked by `backend/e2e/app.mjs`.
+- **Contrast** (1.4.3): at least 4.5:1 for all text in both themes, checked by
+  `backend/e2e/app.mjs`, including every strap field a run can reach.
 
 ## 9. AI trust & observability
 The product already realizes the core loop (**Intent → Plan → live Steps → Confidence/Risk → Memory
@@ -251,8 +311,8 @@ and a **telemetry layer** so these moments are measurable. Design targets for th
 iteration:
 
 - **Results** — each extraction is a message in the chat as it arrives.
-- **Stage** — Navigating, Reading, Acting or Checking, as text on the status line.
-- **Self-correction** — "Adjusting" note in the reasoning region after a failed action or a stuck page.
+- **Stage** — Navigating, Reading, Acting or Checking, as text on the strap.
+- **Self-correction** — "Adjusting" note beside the steps after a failed action or a stuck page.
 - **Summary** — actions taken and pages visited after the run.
 - **Approval** — see J6. The decision is based on the real page control, not the model's wording.
 - **Run history** — the last 30 runs with outcome and steps. Running again repeats the task from the start.
@@ -268,6 +328,7 @@ takeover,handback,restart_browser,clear_session}`, `macro_run`,
 Everything from the v1 and v2 backlogs has shipped. §11 lists it by version.
 
 **Remaining / explicitly out of scope (honest limits, not faked):**
+- **Mark the control being approved on the live page** — the approval request doesn't include its position.
 - **Token-level streaming** of agent prose/results — current streaming is chunk/step-level.
 - **Retry-from-arbitrary-step & true background execution** — need deterministic browser-state replay
   and server-side run resumption, which a live Playwright session can't reliably provide. Replay =
@@ -286,6 +347,16 @@ Flag any dead end, silent load, missing recovery, or motion-only meaning. Output
 production quality, not demo."*
 
 ## 11. Changelog
+- **v3.0.1 (2026-12-26):** Review fixes. The approval sheet leaves the live page visible on short phones, offers
+  Reconnect, and closes when the task is stopping. Scrolling moves the part of the page under the pointer. New
+  messages don't move the chat while the user reads older ones. See details opens the run that just ended. A
+  stopped task can be tried again, and Edit login returns focus to its row.
+- **v3.0 (2026-12-26):** Rebuilt the interface for people who aren't developers. One strap replaces the header
+  status, the bar under the browser and the reasoning region, and its color says who has control. The live page
+  runs at full width with steps and reasons below it. Approvals rise from the strap and leave the page
+  visible. Run controls work from Chat on a phone. Panels replace the conversation instead of squeezing it.
+  Light is the default theme and Auto follows the system. Archivo replaces Inter and JetBrains Mono, text is
+  13px or larger, controls are 40px. Added five motion rows (§5.3). No feature or server behavior changed.
 - **v2.2.3 (2026-12-26):** Pairing has a 10s limit, a refused address has its own message, a failed link is
   reported even if an earlier session connects first, and a link pasted while the connection is closing is used.
 - **v2.2.2 (2026-12-26):** Pairing failures are shown in every unconnected state, server failures have their

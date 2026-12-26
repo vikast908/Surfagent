@@ -53,76 +53,55 @@ Memory:
 
 # 🎨 3. Color System
 
-## Base
---bg-primary: #0B0F14  
---bg-surface: #111827  
---bg-elevated: #1F2937  
+The current values are in `frontend/src/app/globals.css`. `DESIGN.md` explains them.
 
---border-subtle: #1F2937  
---border-strong: #374151  
-
-## Text
---text-primary: #E5E7EB  
---text-secondary: #9CA3AF  
---text-muted: #6B7280  
+## Shell
+Light by default, dark when the system or the user asks for it. Neutrals carry a slight green tint.  
+--bg: #EBF2EE (dark #0A1713)  
+--bg-surface: #FFFFFF (dark #11231D)  
+--bg-elevated: #E0EAE5 (dark #1C322A)  
 
 ## Accent
---accent-primary: #4F46E5  
---accent-hover: #6366F1  
+--accent: #0B5440 (dark #147458)  
 
-## Semantic
---success: #22C55E  
---error: #EF4444  
---warning: #F59E0B  
---info: #38BDF8  
+## Fields: who has control
+--field-agent: #0B5440, the agent is working  
+--field-you: #1C4ABA, you have control  
+--field-needs: #FFC42E, it needs an answer from you  
+--field-done: #C4E9D6, finished  
+--field-failed: #A01A1A, failed or unreachable  
 
 ## Rules
+- A field fills its whole strap. It is never a small dot, stripe or badge  
+- Yellow appears only when the user has to act, and in text selection  
+- One accent. Color = state, not decoration  
 - No pure black  
-- One accent per screen  
-- Color = state, not decoration  
 
 ---
 
 # 🔤 4. Typography
 
-## Font Stack
---font-sans: "Inter", system-ui  
---font-mono: "JetBrains Mono", monospace  
+## Font
+Archivo (variable), bundled with the app. The wide cut is only for titles and the state on the strap.  
+There is no monospace face. Data uses tabular numerals.  
 
 ## Scale
---text-xs: 12px  
---text-sm: 14px  
---text-base: 16px  
---text-lg: 18px  
---text-xl: 20px  
---text-2xl: 24px  
-
-## Usage
-- UI: 14–16px  
-- Headings: 18–24px  
-- Logs: monospace 13px  
+13px notes · 15px interface · 16px data · 18px answers, tasks and strap · 22px panel titles · 28px opening line  
 
 ---
 
 # 🧩 5. Layout System
 
 ## Primary Layout
-[ Intent (Top Bar) ]
+[ Left: tasks and answers, task box at the foot ]  
+[ Right: live page, then the strap, then steps and reasons ]  
 
-[ Left: Chat / Plan ]  
-[ Right: Browser / Output ]  
-
-[ Bottom: Execution Feed ]  
+On a phone: Chat or Browser, with the strap always above the switch.  
 
 ## Hierarchy (CRITICAL)
-1. Goal (largest, bold)  
-2. Current step (highlighted)  
-3. Past steps (muted)  
-
-## Spacing
-- 8px grid  
-- Padding: 16–24px  
-- Max width: 1200–1400px  
+1. The live page  
+2. The strap: who has control, the goal, the current step, the controls  
+3. Steps, newest first, beside the reason for them  
 
 ---
 
@@ -130,63 +109,33 @@ Memory:
 
 | State       | Behavior |
 |------------|---------|
-| Thinking   | shimmer / pulse |
-| Acting     | highlight current step |
-| Blocked    | show intervention panel |
-| Waiting    | show retry / timer |
-| Completed  | show summary |
+| Working    | green strap with the current step |
+| Yours      | blue strap and frame |
+| Needs you  | yellow strap or approval sheet |
+| Paused     | plain strap, Resume filled |
+| Completed  | pale green strap, answer in the chat |
 
 ---
 
 # 🎛️ 7. Components
 
-## Button
-.button {
-  border-radius: 10px;
-  padding: 8px 14px;
-}
-
-.button-primary {
-  background: var(--accent-primary);
-  color: white;
-}
-
-## Card
-.card {
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  border-radius: 12px;
-}
-
-## Input
-.input {
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
-}
-
-.input:focus {
-  border-color: var(--accent-primary);
-}
-
-## Agent Log
-.log {
-  font-family: var(--font-mono);
-  font-size: 13px;
-}
+Built in `frontend/src/components/ui.tsx`. Controls are 40px high with a 10px radius. Cards have a 14px radius.  
+On the strap, controls take the strap's own colors, and the filled one is the likely next step.  
+A surface has a border or a shadow, never both. Only things that float have a shadow.  
 
 ---
 
 # 🔄 8. Motion System
 
 ## Rules
-- 150–250ms  
+- 150–320ms  
 - No bounce  
-- Functional only  
+- Functional only: every animation has a row and a purpose in `docs/UX_SPEC.md` §5.3  
 
 ## Patterns
-- Fade in logs  
-- Slide steps  
-- Pulse during execution  
+- The strap wipes to its new color when control changes  
+- Approvals rise from the strap  
+- Steps slide in and draw their tick  
 
 ---
 
@@ -232,10 +181,12 @@ Memory:
 # 🚧 14. States & Feedback
 
 ## Status
-- Running → animated  
-- Success → green  
+- Working → green  
+- You have control → blue  
+- Needs you → yellow  
+- Done → pale green  
 - Error → red  
-- Waiting → muted  
+- Paused, stopped → plain  
 
 ---
 
@@ -270,28 +221,7 @@ Never hide:
 
 # 🧰 17. Tailwind Config
 
-module.exports = {
-  theme: {
-    extend: {
-      colors: {
-        bg: "#0B0F14",
-        surface: "#111827",
-        elevated: "#1F2937",
-        primary: "#4F46E5",
-        success: "#22C55E",
-        error: "#EF4444",
-        warning: "#F59E0B"
-      },
-      fontFamily: {
-        sans: ["Inter", "sans-serif"],
-        mono: ["JetBrains Mono", "monospace"]
-      },
-      borderRadius: {
-        lg: "12px"
-      }
-    }
-  }
-};
+See `frontend/tailwind.config.ts`. Its colors come from the CSS variables in `globals.css`, so both themes share one set of class names.
 
 ---
 

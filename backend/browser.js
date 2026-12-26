@@ -289,7 +289,10 @@ export class BrowserManager {
       switch (input.action) {
         case "navigate": return this.page.goto(toHttpUrl(input.url), { waitUntil: "domcontentloaded", timeout: 15000 });
         case "click": return this.page.mouse.click(input.x, input.y);
-        case "scroll": return this.page.mouse.wheel(0, input.deltaY);
+        case "scroll":
+          // The part of the page under the pointer is the part that scrolls.
+          if (input.x !== undefined && input.y !== undefined) await this.page.mouse.move(input.x, input.y);
+          return this.page.mouse.wheel(0, input.deltaY);
         case "type": return this.page.keyboard.type(input.text);
         case "press": return this.page.keyboard.press(input.key);
         case "switch_tab": return this._switchTab({ index: input.index });

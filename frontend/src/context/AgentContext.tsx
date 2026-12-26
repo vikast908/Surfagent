@@ -10,12 +10,12 @@ import { playDone, playTick } from "@/lib/sound";
 import { readStored, writeStored } from "@/lib/storage";
 import { T, track } from "@/lib/telemetry";
 
-export type Theme = "dark" | "light";
+export type Theme = "auto" | "light" | "dark";
 export type ControlAction = "pause" | "resume" | "stop" | "takeover" | "handback" | "restart_browser" | "clear_session";
 export type BrowserInput =
   | { action: "navigate"; url: string }
   | { action: "click"; x: number; y: number }
-  | { action: "scroll"; deltaY: number }
+  | { action: "scroll"; deltaY: number; x?: number; y?: number }
   | { action: "type"; text: string }
   | { action: "press"; key: string }
   | { action: "switch_tab"; index: number };
@@ -41,7 +41,9 @@ function useAgentState() {
   const [idleControl, setIdleControl] = useState(false);
   const [isStalled, setIsStalled] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(true);
-  const [theme, setTheme] = useState<Theme>("dark");
+  const [theme, setTheme] = useState<Theme>("auto");
+  const [systemDark, setSystemDark] = useState(false);
+  const isDark = theme === "dark" || (theme === "auto" && systemDark);
 
   const { connectionState, request, reconnect, pair, pairError, dismissPairError } = useWebSocket(useCallback((message: ServerMessage) => {
     switch (message.type) {
@@ -75,8 +77,14 @@ function useAgentState() {
     const saved = parseSaved(readStored(CHAT_KEY));
     if (saved) dispatch({ type: "restore", saved });
     setSoundEnabled(readStored("surfagent_sound") !== "off");
-    if (readStored("surfagent_theme") === "light") setTheme("light");
+    const savedTheme = readStored("surfagent_theme");
+    if (savedTheme === "light" || savedTheme === "dark") setTheme(savedTheme);
     setRestored(true);
+    const system = window.matchMedia("(prefers-color-scheme: dark)");
+    const follow = () => setSystemDark(system.matches);
+    follow();
+    system.addEventListener("change", follow);
+    return () => system.removeEventListener("change", follow);
   }, []);
   useEffect(() => {
     if (restored) writeStored(CHAT_KEY, JSON.stringify({ epoch, lastSeq, finishedRunId, messages }));
@@ -86,11 +94,11 @@ function useAgentState() {
   }, [restored, soundEnabled]);
   useEffect(() => {
     if (!restored) return;
-    document.documentElement.setAttribute("data-theme", theme);
+    document.documentElement.setAttribute("data-theme", isDark ? "dark" : "light");
     writeStored("surfagent_theme", theme);
     const channels = getComputedStyle(document.documentElement).getPropertyValue("--bg").trim();
     document.querySelector('meta[name="theme-color"]')?.setAttribute("content", `rgb(${channels.split(" ").join(",")})`);
-  }, [restored, theme]);
+  }, [restored, theme, isDark]);
 
   // ── Connection ─────────────────────────────────────────────────────
   const wasConnected = useRef(false);
@@ -205,11 +213,11 @@ function useAgentState() {
 
   return useMemo(() => ({
     run, messages, frame, browser, history, macros, logins, notice, setNotice, busy, isActive, isManualMode, isStalled,
-    connectionState, isConnected, reconnect, pair, pairError, dismissPairError, request, soundEnabled, setSoundEnabled, theme, setTheme,
+    connectionState, isConnected, reconnect, pair, pairError, dismissPairError, request, soundEnabled, setSoundEnabled, theme, isDark, setTheme,
     startTask, control, sendInput, decide, submitLogin, chooseLogin, clearChat, undoClearChat, exportChat,
   }), [
     run, messages, frame, browser, history, macros, logins, notice, busy, isActive, isManualMode, isStalled,
-    connectionState, isConnected, reconnect, pair, pairError, dismissPairError, request, soundEnabled, theme,
+    connectionState, isConnected, reconnect, pair, pairError, dismissPairError, request, soundEnabled, theme, isDark,
     startTask, control, sendInput, decide, submitLogin, chooseLogin, clearChat, undoClearChat, exportChat,
   ]);
 }

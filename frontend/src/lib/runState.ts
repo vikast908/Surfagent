@@ -1,5 +1,6 @@
+import { nameStep } from "./plainSteps";
 import { isFinished } from "./protocol";
-import type { Confidence, Memory, Pending, RunEvent, RunStatus, RunSummary, ServerMessage, Snapshot, Stage, StepEntry } from "./protocol";
+import type { Confidence, ConfirmRequest, Memory, Pending, RunEvent, RunStatus, RunSummary, ServerMessage, Snapshot, Stage, StepEntry } from "./protocol";
 
 const MAX_MESSAGES = 100;
 
@@ -25,6 +26,8 @@ export interface RunView {
   memory: Memory | null;
   correction: string;
   takeoverReason: string;
+  // The step the user was asked to approve, until the agent moves on to another one.
+  asked: ConfirmRequest | null;
   summary: RunSummary | null;
   lastEventAt: number;
 }
@@ -47,7 +50,7 @@ export type AgentAction =
 
 export const initialState: AgentState = { epoch: "", lastSeq: 0, finishedRunId: "", messages: [], cleared: null, run: null };
 
-const OUTCOME: Partial<Record<RunStatus, string>> = {
+export const OUTCOME: Partial<Record<RunStatus, string>> = {
   completed: "Task completed.",
   incomplete: "Task not finished.",
   stopped: "Task stopped.",
@@ -56,7 +59,7 @@ const OUTCOME: Partial<Record<RunStatus, string>> = {
 
 const newRun = (id: string, goal: string): RunView => ({
   id, goal, status: "running", pending: null, steps: [], plan: "", activity: "Starting…", stage: null, confidence: null,
-  memory: null, correction: "", takeoverReason: "", summary: null, lastEventAt: Date.now(),
+  memory: null, correction: "", takeoverReason: "", asked: null, summary: null, lastEventAt: Date.now(),
 });
 
 function toMessage(event: RunEvent): ChatMessage | null {
@@ -76,17 +79,18 @@ function updateRun(run: RunView, event: RunEvent): RunView {
   switch (event.kind) {
     case "thinking": return { ...next, activity: event.content };
     case "stage": return { ...next, stage: event.stage };
-    case "plan": return { ...next, plan: event.content, correction: "" };
+    case "plan": return { ...next, plan: event.content, correction: "", asked: null };
     case "confidence": return { ...next, confidence: { level: event.level, risk: event.risk } };
     case "memory": return { ...next, memory: { pagesVisited: event.pagesVisited, keyFacts: event.keyFacts } };
     case "correction": return { ...next, correction: event.reason };
-    case "takeover": return { ...next, takeoverReason: event.reason };
+    case "takeover": return { ...next, takeoverReason: nameStep(event.reason, run.asked) };
     case "summary": return { ...next, summary: { actions: event.actions, pages: event.pages, facts: event.facts } };
     case "action": {
-      const step = { id: event.id, action: event.action, status: event.status, detail: event.detail };
+      const step = { id: event.id, action: event.action, status: event.status, detail: (event.id === run.asked?.actionId ? nameStep(event.detail, run.asked) : event.detail) };
       const known = run.steps.some((s) => s.id === step.id);
       return {
         ...next,
+        asked: event.id === run.asked?.actionId ? run.asked : null,
         activity: step.status === "running" ? step.detail : next.activity,
         steps: known ? run.steps.map((s) => (s.id === step.id ? step : s)) : [...run.steps, step],
       };
@@ -110,6 +114,7 @@ function applyEvent(state: AgentState, event: RunEvent): AgentState {
 function applyStatus(state: AgentState, runId: string, goal: string, status: RunStatus, pending: Pending | null): AgentState {
   const run = { ...(state.run?.id === runId ? state.run : newRun(runId, goal)), status, pending };
   if (status !== "takeover") run.takeoverReason = "";
+  if (pending?.kind === "confirm") run.asked = pending;
   if (!isFinished(status)) return { ...state, run };
   run.steps = run.steps.map((s) => (s.status === "running" ? { ...s, status: "failed" } : s));
   if (state.finishedRunId === runId) return { ...state, run };

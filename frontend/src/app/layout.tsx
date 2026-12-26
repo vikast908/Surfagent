@@ -1,6 +1,5 @@
 import type { Metadata, Viewport } from "next";
-import "@fontsource-variable/inter";
-import "@fontsource-variable/jetbrains-mono";
+import "@fontsource-variable/archivo/wdth.css";
 import "./globals.css";
 import { AgentProvider } from "@/context/AgentContext";
 
@@ -16,8 +15,8 @@ export const viewport: Viewport = {
   colorScheme: "dark light",
 };
 
-// Apply the persisted theme before first paint to avoid a flash of the wrong theme.
-const themeInitScript = `(function(){try{var t=localStorage.getItem('surfagent_theme');if(t==='light'||t==='dark'){document.documentElement.setAttribute('data-theme',t);}}catch(e){}})();`;
+// Apply the saved or system theme before first paint to avoid a flash of the wrong theme.
+const themeInitScript = `(function(){var t;try{t=localStorage.getItem('surfagent_theme');}catch(e){}if(t!=='light'&&t!=='dark'){t=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';}document.documentElement.setAttribute('data-theme',t);})();`;
 
 export default function RootLayout({
   children,
@@ -25,7 +24,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en" data-theme="dark">
+    <html lang="en" data-theme="light" suppressHydrationWarning>
       <head>
         {/* The app sets the colour from the active theme's background token. */}
         <meta name="theme-color" content="" />
