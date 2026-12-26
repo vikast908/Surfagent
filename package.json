@@ -7,11 +7,13 @@
     "surfagent": "cli.js"
   },
   "scripts": {
-    "install:all": "cd frontend && npm install && cd ../backend && npm install",
-    "dev:frontend": "cd frontend && npm run dev",
-    "dev:backend": "cd backend && npm run dev",
+    "setup": "npm ci --prefix backend && npm ci --prefix frontend && npm run install:browser",
+    "install:browser": "node backend/node_modules/playwright/cli.js install chromium",
+    "postinstall": "npm run setup",
+    "dev:frontend": "npm run dev --prefix frontend",
+    "dev:backend": "npm run dev --prefix backend",
     "start": "node cli.js",
-    "postinstall": "cd backend && npx playwright install chromium"
+    "test": "npm test --prefix backend && npm test --prefix frontend && npm run test:e2e --prefix backend"
   },
   "dependencies": {
     "open": "^10.1.0"
@@ -26,5 +28,21 @@
     "openai"
   ],
   "author": "Vikas",
-  "license": "MIT"
+  "license": "MIT",
+  "files": [
+    "cli.js",
+    "backend/*.js",
+    "backend/package.json",
+    "backend/package-lock.json",
+    "backend/.env.example",
+    "frontend/src",
+    "frontend/*.js",
+    "frontend/*.ts",
+    "frontend/*.json",
+    "frontend/.env.example",
+    "docs"
+  ],
+  "engines": {
+    "node": ">=20"
+  }
 }

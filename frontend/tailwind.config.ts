@@ -2,7 +2,6 @@ import type { Config } from "tailwindcss";
 
 const config: Config = {
   content: [
-    "./src/pages/**/*.{js,ts,jsx,tsx,mdx}",
     "./src/components/**/*.{js,ts,jsx,tsx,mdx}",
     "./src/app/**/*.{js,ts,jsx,tsx,mdx}",
   ],
@@ -25,7 +24,6 @@ const config: Config = {
           primary: "rgb(var(--text-primary) / <alpha-value>)",
           secondary: "rgb(var(--text-secondary) / <alpha-value>)",
           muted: "rgb(var(--text-muted) / <alpha-value>)",
-          faint: "rgb(var(--text-faint) / <alpha-value>)",
         },
         accent: {
           DEFAULT: "rgb(var(--accent) / <alpha-value>)",
@@ -35,16 +33,30 @@ const config: Config = {
         success: "rgb(var(--success) / <alpha-value>)",
         error: "rgb(var(--error) / <alpha-value>)",
         warning: "rgb(var(--warning) / <alpha-value>)",
-        info: "rgb(var(--info) / <alpha-value>)",
+        danger: {
+          DEFAULT: "rgb(var(--danger) / <alpha-value>)",
+          hover: "rgb(var(--danger-hover) / <alpha-value>)",
+        },
+        "on-accent": "rgb(var(--on-accent) / <alpha-value>)",
+        scrim: "rgb(var(--scrim) / 0.6)",
       },
       fontFamily: {
-        sans: ["Inter", "system-ui", "sans-serif"],
-        mono: ["JetBrains Mono", "monospace"],
+        sans: ["Inter Variable", "system-ui", "sans-serif"],
+        mono: ["JetBrains Mono Variable", "monospace"],
       },
       borderRadius: {
         card: "12px",
-        btn: "10px",
+        btn: "8px",
       },
+      boxShadow: { overlay: "var(--shadow-overlay)" },
+      zIndex: { dialog: "60", toast: "70" },
+      width: { chat: "var(--chat-width)" },
+      // Controls are at least 32px, and 44px where touch is the main input.
+      minHeight: { control: "2rem", touch: "2.75rem" },
+      minWidth: { control: "2rem", address: "10rem" },
+      maxWidth: { tab: "12rem" },
+      // Scrolling regions stay small enough to keep the composer on screen.
+      maxHeight: { panel: "40dvh", composer: "30dvh", palette: "50dvh" },
     },
   },
   plugins: [],

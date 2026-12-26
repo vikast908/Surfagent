@@ -5,7 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "node --watch server.js",
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node --test",
+    "test:e2e": "node --test e2e/app.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.39.0",

@@ -1,60 +1,86 @@
 #!/usr/bin/env node
 
-import { spawn } from "child_process";
-import path from "path";
-import { fileURLToPath } from "url";
-import fs from "fs";
-import os from "os";
+import { randomBytes } from "node:crypto";
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const backendDir = path.join(__dirname, "backend");
-const frontendDir = path.join(__dirname, "frontend");
+const root = path.dirname(fileURLToPath(import.meta.url));
+const backendDir = path.join(root, "backend");
+const frontendDir = path.join(root, "frontend");
+const nextBin = path.join(frontendDir, "node_modules", "next", "dist", "bin", "next");
+const frontendPort = process.env.FRONTEND_PORT || "3000";
+const FRONTEND_TIMEOUT_MS = 60000;
 
-// 1. Data Directory Setup
-const DATA_DIR = process.env.SURFAGENT_DATA_DIR || path.join(os.homedir(), ".surfagent");
-if (!fs.existsSync(DATA_DIR)) {
-  console.log(`[CLI] Creating data directory: ${DATA_DIR}`);
-  fs.mkdirSync(DATA_DIR, { recursive: true });
+const children = new Set();
+let stopping = false;
+
+function stop(code) {
+  if (stopping) return;
+  stopping = true;
+  process.exitCode = code;
+  for (const child of children) child.kill("SIGTERM");
+  setTimeout(() => {
+    for (const child of children) child.kill("SIGKILL");
+    process.exit(code);
+  }, 12000).unref();
 }
 
-// 2. Check for API Keys
-const envPath = path.join(backendDir, ".env");
-if (!fs.existsSync(envPath) && !process.env.OPENAI_API_KEY && !process.env.ANTHROPIC_API_KEY) {
-  console.warn("⚠️  Warning: No API keys found in environment or backend/.env");
-  console.warn("Please set OPENAI_API_KEY or ANTHROPIC_API_KEY to use SurfAgent.");
+function fail(message) {
+  if (!stopping) console.error(`[SurfAgent] ${message}`);
+  stop(1);
 }
 
-console.log("🚀 Launching SurfAgent...");
-
-// 3. Start Backend
-const backend = spawn("node", ["server.js"], {
-  cwd: backendDir,
-  stdio: "inherit",
-  env: { ...process.env }
-});
-
-// 4. Start Frontend
-// In a real package, we'd use 'npm run start' if built, but for now 'npm run dev'
-const frontend = spawn("npm", ["run", "dev"], {
-  cwd: frontendDir,
-  stdio: "inherit",
-  env: { ...process.env, NEXT_PUBLIC_WS_URL: "ws://localhost:8080" }
-});
-
-// 5. Cleanup on Exit
-process.on("SIGINT", () => {
-  console.log("\n[CLI] Shutting down...");
-  backend.kill();
-  frontend.kill();
-  process.exit();
-});
-
-// 6. Open Browser
-setTimeout(() => {
-  const url = "http://localhost:3000";
-  console.log(`🌍 SurfAgent UI is ready at ${url}`);
-  // We'll use a dynamic import for 'open' since it's ESM
-  import("open").then(module => module.default(url)).catch(() => {
-    console.log("Please open the URL manually in your browser.");
+function start(name, args, options) {
+  const child = spawn(process.execPath, args, options);
+  children.add(child);
+  child.on("error", (err) => fail(`The ${name} couldn't start: ${err.message}`));
+  child.on("exit", (code) => {
+    children.delete(child);
+    if (!stopping) fail(`The ${name} stopped unexpectedly (exit code ${code ?? "none"}). See the message above.`);
   });
-}, 5000);
+  return child;
+}
+
+async function waitForPage(url) {
+  const deadline = Date.now() + FRONTEND_TIMEOUT_MS;
+  while (!stopping && Date.now() < deadline) {
+    const ok = await fetch(url, { signal: AbortSignal.timeout(20000) }).then((res) => res.ok, () => false);
+    if (ok) return true;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  return false;
+}
+
+async function main() {
+  if (!fs.existsSync(nextBin) || !fs.existsSync(path.join(backendDir, "node_modules"))) {
+    return fail("Dependencies are missing. Run \"npm run setup\" first.");
+  }
+  console.log("[SurfAgent] Starting...");
+  const pairingCode = randomBytes(24).toString("base64url");
+  const backend = start("agent server", ["server.js"], {
+    cwd: backendDir,
+    stdio: ["inherit", "inherit", "inherit", "ipc"],
+    env: { ...process.env, FRONTEND_PORT: frontendPort, SURFAGENT_PAIRING_CODE: pairingCode },
+  });
+  const { port } = await new Promise((resolve) => backend.once("message", resolve));
+
+  start("web app", [nextBin, "dev", "-p", frontendPort], {
+    cwd: frontendDir,
+    stdio: "inherit",
+    env: { ...process.env, NEXT_PUBLIC_WS_PORT: String(port) },
+  });
+  const url = `http://localhost:${frontendPort}`;
+  if (!(await waitForPage(url))) return fail("The web app didn't respond within 60 seconds.");
+
+  const link = `${url}/#pair=${pairingCode}`;
+  console.log(`[SurfAgent] Ready. Open this link once to connect your browser: ${link}`);
+  if (process.env.SURFAGENT_NO_OPEN) return;
+  const { default: open } = await import("open");
+  await open(link).catch(() => console.log("[SurfAgent] Couldn't open a browser. Use the link above."));
+}
+
+process.on("SIGINT", () => stop(0));
+process.on("SIGTERM", () => stop(0));
+main().catch((err) => fail(err.message));

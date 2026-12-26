@@ -6,25 +6,12 @@
 > approval, before producing deliverables. (Established 2026-06-14.)
 > **Audience:** product + interaction designers and frontend engineers.
 > **Scope:** the web client (`frontend/`), grounded in the real components
-> (`app/page.tsx`, `components/{ChatPanel,BrowserView,CommandPalette}.tsx`,
-> `context/AgentContext.tsx`, `hooks/{useWebSocket,useFocusTrap,useOnlineStatus}.ts`,
-> `lib/telemetry.ts`, `app/globals.css`, `tailwind.config.ts`).
+> (`app/page.tsx`, `components/*.tsx`,
+> `context/AgentContext.tsx`, `hooks/{useWebSocket,useDialog,useOnlineStatus}.ts`,
+> `lib/{protocol,runState,telemetry}.ts`, `app/globals.css`, `tailwind.config.ts`).
 > **Lineage:** `design.txt` ("Calm Intelligence v2") → this operational spec.
 
-**What changed in v2 (shipped this pass — see §11 for the diff):** dialog focus-trap + focus
-restore · global offline/disconnected banner with Reconnect · restart freeze-frame (no blanking) ·
-first-paint skeleton · `↑/↓` instruction history · `⌘/Ctrl+K` command palette · soft-undo for Clear
-chat · toast queue (stacked, max 3) · latency/stall "still working" signal · skip-to-content link ·
-`prefers-reduced-transparency` fallbacks · a pluggable telemetry layer instrumenting the
-telemetry-worthy moments.
-
-**What changed in v2.1 (backend agentic loop — shipped & verified):** stage rail (Navigating ·
-Reading · Acting · Verifying) · streamed partial results · self-correction visibility · a "what
-changed" run summary · a per-action confidence gate (Approve / I'll do it / Skip) · run history +
-one-click re-run. The agent now emits `stage`, `partial_result`, `self_correction`, `summary`,
-`confirm_action`, and `run_history`; the client renders each. (Limitation: deterministic
-retry-from-arbitrary-step mid-run isn't feasible with live browser state — replay = re-run the
-instruction.)
+**Current version: v2.2.** See §11 for what changed in each version.
 
 ---
 
@@ -91,154 +78,129 @@ catalog for every remaining action. Status: ✅ shipped · 🟡 partial · 🔵 
 
 ### 3a. Flagship journeys (20-dimension)
 
-**J1 · Submit a task** ✅
-1 *Trigger* `Enter`/Send in `#task-input`. 2 *Intent* "do this in the browser." 3 *Response*
-`dispatchTask`: clear prior plan/steps/memory, push user msg, send `task`, **optimistically** set
-`running`. 4 *Feedback* user bubble slide-in; status pill→accent+pulse; Current-Task strip appears.
-5 *Motion* 200ms `ease-out` slide-in. 6 *Loading* live-step block w/ spinner as `thinking`/`action`
-stream; **after 12s idle → "Still working…"**. 7 *Success* agent message replaces spinner; steps→✓;
-"Task completed" toast + 800Hz. 8 *Failure* in-stream `role="alert"` card; failed step→✗; "Task
-failed" toast/tone; frame error overlay. 9 *Recovery* read reason, edit, re-send. 10 *Undo* n/a
-(starting a task is not destructive; replacing a running one is gated — J3). 11 *Empty* pre-send,
-the hero + 3 prefill examples teach the input. 12 *Offline/degraded* input disabled + global banner;
-queued intent stays in the field. 13 *Permission* credential request appears inline if login needed
-(J5). 14 *Latency* optimistic `running` < 16ms; stall threshold 12s. 15 *A11y* `sr-only` label;
-`role="log" aria-live="polite"`; alert card is `role="alert"`. 16 *Keyboard* `Enter` send; `↑/↓`
-history; `⌘/Ctrl+K` palette → "New chat". 17 *Pointer* Send hover/active/disabled states. 18 *Mobile*
-on run-start, auto-switch to Browser pane; `●` marker on the Browser tab. 19 *Telemetry*
-`task_submit{replacing}` → `task_complete`/`task_error`/`task_stall`. 20 *Wait/return* messages
-persist to `localStorage` (last 100) → returning shows the prior conversation.
+**J1 · Submit a task**
+1 *Trigger* `Enter` or Send. 2 *Intent* "do this in the browser." 3 *Response* `task` request; the run
+starts when the server accepts it. 4 *Feedback* Send shows a spinner, then the message appears and the
+status reads Running. 5 *Motion* new panels 200ms `animate-slide-in`. 6 *Loading* live step list plus one
+status line under the browser (stage and current action). 7 *Success* "Task completed." with the step
+list folded in, plus a tone. 8 *Failure* rejected: the draft stays in the box and a dismissible banner
+says why. Run error: red message in the chat. 9 *Recovery* edit and send again, or run again from
+History. 10 *Undo* Stop. 11 *Empty* three examples fill the box without sending. 12 *Offline* typing
+still works, sending is disabled, the draft is kept. 13 *Permission* sign-in (J5) and approval (J6).
+14 *Latency* 12s without an agent event shows "Still working"; screenshots don't count as progress.
+15 *Accessibility* labelled textarea, errors linked with `aria-describedby`, conversation is `role="log"`.
+16 *Keyboard* `Enter` sends, `Shift+Enter` adds a line, `↑/↓` recalls tasks when the box is empty.
+17 *Pointer* hover, focus and disabled states on every control. 18 *Mobile* switches to Browser when the
+task is accepted. 19 *Telemetry* `task_submit`, `task_complete`, `task_ended`, `task_stall`.
+20 *Return later* the run continues without the page open. Reconnecting replays missed events and any
+open request.
 
-**J2 · Take control ⇄ hand back** ✅
-1 *Trigger* "Take Control" / auto on blocker (`takeover_ready`). 2 *Intent* "let me resolve this
-myself." 3 *Response* `control:takeover`, manual mode on, `role="application"` region. 4 *Feedback*
-warning banner (Esc hint), crosshair cursor, focusable overlay buttons over detected elements.
-5 *Motion* banner 200ms slide; frame drops exec-pulse. 6 *Loading* page reacts at frame cadence
-(~500ms). 7 *Success* user drives directly; clicks confirmed by ripple. 8 *Failure* out-of-bounds
-clicks ignored (no ripple). 9 *Recovery* "Hand Back" or `Esc`. 10 *Undo* hand back restores agent
-control. 11 *Empty* n/a. 12 *Offline* manual actions no-op while socket down; banner shows. 13
-*Permission* this **is** the human-in-the-loop permission gate. 14 *Latency* client switch is
-instant; ripple bridges frame latency. 15 *A11y* overlay targets are labeled buttons → manual mode is
-fully keyboard-operable; explicit Type-bar for non-pointer text entry. 16 *Keyboard* printable→type,
-`Enter/Tab/Esc/Arrows`→keys, **Ctrl/Cmd/Alt chords never intercepted**; `Esc`→hand back. 17 *Pointer*
-overlay hover/focus outlines accent; crosshair signals "armed." 18 *Mobile* tap = click; type-bar
-covers text entry (no physical keyboard). 19 *Telemetry* `control_takeover`/`control_handback`,
-`manual_click`. 20 *Return-later* handing back resumes the agent where it paused.
+**J2 · Take control and hand back**
+1 *Trigger* Take control, the palette, or a blocker. 2 *Intent* "let me do this part." 3 *Response* the
+server waits for the current agent action to finish, then gives control. 4 *Feedback* warning ring,
+crosshair, and a status line naming the reason. A blocker is only mentioned when there is one.
+5 *Motion* none. 6 *Loading* the button shows a spinner until control is granted. 7 *Success* the user
+drives the page. 8 *Failure* a refused action appears in the banner. 9 *Recovery* Hand back or `Esc` on
+the page. 10 *Undo* hand back. 11 *Empty* n/a. 12 *Offline* page input is disabled. 13 *Permission* the
+server refuses page input while the agent has control. 14 *Latency* frames about every 500ms.
+15 *Accessibility* each visible page control is a labelled button over the frame; the text bar has Type,
+Enter and Tab. 16 *Keyboard* keys go to the page only while the page itself has focus. `Tab` moves on
+through SurfAgent, `Esc` hands back, and Ctrl/Cmd/Alt shortcuts are left alone. 17 *Pointer* clicks use
+the displayed frame's own scale. 18 *Mobile* switches to Browser; the text bar covers typing.
+19 *Telemetry* `control_takeover`, `control_handback`. 20 *Return later* control is kept. After handing
+back, the agent reads the page again before acting.
 
-**J3 · Replace a running task** ✅ — 1 Send while `running|paused|takeover`. 2 "switch to a new goal."
-3 No state change; `pendingTask` set; replace dialog. 6/9/10 Confirm→stop, **300ms** settle, fire
-new (delay hidden under dialog dismiss); Cancel/`Esc`/backdrop keeps current task. 15/16 `aria-modal`,
-auto-focus confirm, **focus trapped + restored**. 19 `task_replace_confirm`. *No silent task kill.*
+**J3 · Replace a running task** — Sending while a run is active asks first. Cancel has focus. Confirming
+stops the current run, waits until it has released the browser, then starts the new one. If the server
+refuses, the draft stays.
 
-**J4 · Connection loss → recovery** ✅ — 1 Socket `close`. 2 (involuntary). 3 Backoff reconnect
-(1s→10s, ≤50). 4 "Reconnecting…" everywhere status shows + **global banner**. 6 `connected`→
-"Reconnected" toast; vault/macros re-fetch. 8 50 fails→`disconnected`. 9 **Reconnect** in the banner
-**and** the browser empty state **and** the palette. 12 `useOnlineStatus` distinguishes *device
-offline* ("You're offline — check your network") from *server down* ("Disconnected from the agent
-server"). 14 heartbeat 30s. 19 `connection_lost`/`connection_restored`/`network_offline`. 20 last
-screenshot frame is retained, not blanked.
+**J4 · Connection loss** — Backoff 1s to 10s, 12 tries, with a 10s pong deadline so half-open sockets
+are noticed. The status reads Reconnecting and the last frame is dimmed, not blanked. Unconfirmed
+commands fail with a message. After the last try, Reconnect is in the banner, the browser pane and the
+palette. Being offline has its own text. A browser that isn't paired sees the connect screen.
 
-**J5 · Credential request** 🟡 (frontend ✅; depends on backend `login_detected`) — 1 `login_detected`.
-2 "let the agent in." 3 Inline lock card; optional vault-save. 7 empty fields block submit. 9 backend
-re-emits on failure. 13 trust copy: "encrypted & stored locally, never sent to a server." 15 per-field
-`<label>`, correct `type`/`autoComplete`. 19 `credential_submit`. **Risk:** never echo secrets to
-logs/telemetry (enforced — only the event fires, no values).
+**J5 · Sign in** — The card names the site and shows its real fields by type. One matching saved login is
+used automatically; several are offered as choices. Matching is by exact origin. Saving is off by
+default. Missing fields get their own message and focus. If filling fails, or the site asks again, the
+card stays open and says so. "Sign in myself" gives control. On small screens the app switches to Chat.
+Values never reach the model, logs, saved chat or telemetry.
+
+**J6 · Approve a step** — Before a purchase, deletion, submission or other step that is hard to undo,
+the dialog names the action, the real control and the site. Focus starts on Skip it; `Esc` skips. The
+approval covers one action on one target. If the page changes first, nothing happens and the agent
+plans again. It survives a page reload.
 
 ### 3b. Compact catalog (every other action)
-Format: trigger → response · feedback/motion · keyboard · telemetry. (Full state coverage in §4.6.)
+Every command shows as pending until the server confirms it, and failures appear in the banner.
 
-- **Pause/Resume/Stop** ✅ — control buttons (state-gated) → optimistic status + color/text · 150ms · palette · `control_*`.
-- **Restart browser** ✅ — confirm (danger, trapped) → freeze-frame + "Restarting…" until new frame · `control_restart_browser`.
-- **Switch tab** ✅ — click / `←/→` roving tabindex → optimistic active + accent dot · `tab-enter` 200ms +50ms stagger · `browser_switch_tab`.
-- **Edit URL / navigate** ✅ — pill→input, `https://` auto-prefix · `browser_navigate`.
-- **Manual click / scroll / type / overlay-activate** ✅ — see J2; ripple 400ms; `manual_click`.
-- **Copy message** ✅ — clipboard → icon→green✓ + toast; "Couldn't copy" fallback; 28px target.
-- **Export log** ✅ — client JSON download · `session_export`.
-- **Clear / New chat** ✅ — empty-case silent; else confirm (trapped) → clear + **"Undo" toast (6s)** · `chat_clear`/`chat_clear_undo`.
-- **Step group / detail expand** ✅ — collapse >2 steps by default; `aria-expanded`; detail only when present.
-- **Cognitive panel / Memory toggle** ✅ — nested progressive disclosure; default panel open, memory closed.
-- **Run / Add / Delete macro** ✅ — run = one click → send + close (inherits J3 if busy); delete confirmed; `macro_run`.
-- **Add / Edit / Delete credential** ✅ — inline form, disabled-until-valid; delete confirmed (trapped).
-- **Sound toggle / Theme switch** ✅ — persisted; theme retints app in 150ms, pre-applied next load.
-- **Resize chat / Mobile pane switch** ✅ — drag or `←/→ ±16px` (340–700, persisted); `role="separator"`; mobile bottom nav.
-- **Command palette** ✅ — `⌘/Ctrl+K` → searchable actions + macros; arrow-nav, `Enter` run, `Esc` close, focus-trapped · `command_palette_open`/`command_run`.
-- **Toasts** ✅ — stacked (max 3), `role="status"`; transient confirmations only; errors never use toast.
+- **Pause / Resume / Stop** — shown only when they apply. Stop reads "Stopping" until the browser is free.
+- **Restart browser** — confirm; keeps site sign-ins; the frame dims until the new browser is ready; a failure offers Restart again.
+- **Clear cookies and sign-ins** (Settings) — confirm; restarts signed out; saved logins are kept.
+- **Switch tab / open address** — roving tab focus with `←/→/Home/End`; available with control or when no task runs.
+- **Copy message** — icon and accessible name change to Copied, or say the copy failed.
+- **Export chat** — JSON download of the visible chat.
+- **Clear chat** — confirm, then an 8s Undo that pauses on hover and focus. The run, open requests and History are untouched, and Undo keeps messages that arrived since.
+- **Steps** — folded into the final message with done, failed and skipped counts.
+- **Agent reasoning / What the agent did** — one collapsible region: plan, confidence, risk and corrections while running, actions and pages afterwards.
+- **Macros / Saved logins / History** — separate loading, empty, damaged and ready states. A damaged file is never overwritten; the user can set it aside. Forms keep their contents until the save is confirmed.
+- **Edit login** — keeps the password when left blank; changing the site asks for it again.
+- **Resize chat** — pointer drag or `←/→/Home/End`, 340 to 700px. Works when storage is blocked.
+- **Command palette** — `⌘/Ctrl+K`; closed while another dialog is open; the active option is announced and scrolled into view.
 
 ## 4. State machines & all-states spec
 
-### 4.1 `agentStatus` (task lifecycle)
-`idle · running · paused · takeover · completed · error`. Optimistic client transitions
-(`send→running`, `pause→paused`) reconciled by the backend `status` event. Terminal events
-(`completed`/`error`/`idle`) clear `currentAction`/`currentPlan`/`confidence`, finalize live steps,
-toast + sound, clear the goal. **Guard:** new task while active → `pendingTask` + confirm (J3). New:
-a derived **`isStalled`** flag (running + 12s idle) layers onto `running` without being a state.
+### 4.1 Run status
+`running · paused · waiting · takeover · stopping`, then one of `completed · incomplete · stopped ·
+failed`. The server owns the status and the client never guesses it. Events and answers carry the run
+ID, so a finished run can't affect the next one. `waiting` means a sign-in or approval is open.
+`incomplete` covers the step limit, repeated empty plans and unresolved blockers.
 
-```
-idle ──submit──▶ running ──pause──▶ paused ──resume──▶ running
-  ▲                │  ▲ │                                  │
-  │ stop/clear     │  │ └─takeover (auto blocker / manual) │
-  │                │  └──────────── resume ◀── takeover ───┘ (Esc/Hand Back)
-  └─◀ completed / error ◀── status(terminal) ──┘    [running+12s idle ⇒ isStalled]
-```
+### 4.2 `connectionState`
+`connecting · connected · reconnecting · disconnected · unpaired`. `connected` begins with a snapshot of
+the run, its open request and recent events.
 
-### 4.2 `connectionState` (transport)
-`connecting · connected · reconnecting · disconnected`. Backoff `min(1000·2^(n-1),10000)`, ≤50, 30s
-heartbeat. `reconnecting→connected` ⇒ "Reconnected". `disconnected` is the only dead end and now has
-three recovery surfaces (banner, browser empty state, palette). Orthogonal: **device reachability**
-(`useOnlineStatus`) selects the banner copy.
+### 4.3 Dialogs
+One at a time, approval first. Focus is set once on open, `Tab` stays inside, `Esc` cancels, and focus
+returns to the opener. The safe choice has initial focus for anything destructive or hard to undo.
 
-### 4.3 Modal/overlay state
-`closed → opening(200ms slide) → open(focus trapped, confirm focused) → closing → closed(focus
-restored to trigger)`. Escape + backdrop cancel. Applies to ConfirmDialog, pending-task dialog,
-command palette.
+### 4.4 Notices
+Command failures use the dismissible banner (`role="alert"`). The only toast is Undo.
 
-### 4.4 Toast queue
-`empty → enqueued(≤3, FIFO drop oldest) → entering(200ms) → dwell(2.5s, or 6s if actionable) →
-exiting(200ms) → removed`. Actionable toasts (Undo) carry an `onClick`.
-
-### 4.5 Input history cursor
-`idle(-1) → browsing(idx≥0 via ↑) → idle` (on edit, submit, or ↓ past newest).
+### 4.5 Browser state
+`ready · restarting · failed`, with a generation number so frames from an old browser are ignored.
 
 ### 4.6 Component all-states matrix (the contract)
-Every interactive component must define these. ✅ = covered in code today.
+Every interactive component must define these. ✅ = covered in code today. Step items also have a
+skipped state, and stored lists have a damaged state.
 
 | Component | default | hover | pressed | focus | loading | disabled | success | warning | error | empty | partial | offline | syncing | stale | updating | completed |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | Task input | ✅ | ✅ | ✅ | ✅(ring) | — | ✅ | — | — | — | ✅(examples) | — | ✅(disabled+banner) | — | — | — | — |
 | Send button | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | — | — | — | — | ✅ | — | — | — | — |
 | Control buttons | ✅ | ✅ | ✅ | ✅ | — | (gated) | ✅(success tint) | ✅(warn) | ✅(error) | — | — | ✅(banner) | — | — | — | — |
-| Browser frame | ✅ | — | — | — | ✅(skeleton) | — | — | ✅(manual) | ✅(error overlay) | ✅(waiting) | 🔵(partial-results) | ✅(reconnecting) | ✅(exec-pulse) | 🟡(stall) | ✅(restart freeze) | ✅(done) |
+| Browser frame | ✅ | — | — | ✅(manual) | ✅(spinner) | — | — | ✅(manual) | ✅(failed + Restart) | ✅(blank page) | — | ✅(dimmed) | — | ✅(stall) | ✅(restarting) | ✅ |
 | Step item | ✅ | ✅ | — | ✅ | ✅(spin) | ✅(no-detail) | ✅(✓) | — | ✅(✗) | — | — | — | — | ✅(muted past) | ✅ | ✅ |
 | Dialog | ✅ | ✅ | ✅ | ✅(trap) | — | — | — | ✅(danger) | ✅(danger) | — | — | — | — | — | — | — |
-| Toast | ✅ | ✅(action) | — | ✅(action) | — | — | ✅ | ✅ | (errors→in-stream) | — | — | — | — | — | — | — |
+| Undo toast | ✅ | ✅(pauses) | — | ✅(pauses) | — | — | ✅ | — | (banner) | — | — | — | — | — | — | — |
 | Tabs | ✅ | ✅ | ✅ | ✅(roving) | — | — | — | — | — | — | — | — | — | — | ✅(active) | — |
 
-🔵 partial-results and several `stale/syncing` cells are backend-dependent (§9–10).
 
 ## 5. Motion & timing
 
 ### 5.1 Duration tokens
-`instant 50ms` (audio tick) · `fast 120ms` (press) · `hover 150ms` (hover/focus/ring) · `base 200ms`
-(enter: message/toast/tab/dialog/panel) · `emphasis 300ms` (frame border, restart dim, theme retint)
-· `ripple 400ms` · `ambient 1.5–2s` (spin 1.5s, exec-pulse/shimmer 2s).
+`150ms` color changes on hover, focus and press · `200ms` entrances · `1.5s` spinner loop.
 
 ### 5.2 Easing tokens
-`ease-out (0,0,.2,1)` entrances · `ease-in (.4,0,1,1)` exits · `ease-standard (.4,0,.2,1)` moves/loops.
-**Banned:** spring/bounce/overshoot (`design.txt §8`).
+`ease-out` entrances · linear loops. **Banned:** spring, bounce, overshoot (`design.txt §8`).
 
 ### 5.3 Animation table (duration · easing · trigger · purpose). If it's not here, it doesn't ship.
 | Class | Dur | Easing | Trigger | Purpose |
 |---|---|---|---|---|
-| `animate-slide-in` | 200ms | out | new message/panel/dialog/strip | orient: where content arrived |
-| `animate-tab-enter` | 200ms (50ms stagger) | standard | tab mounts | orient: tab order |
-| `toast-enter/exit` | 200/200ms | out/in | toast mount / dwell end | feedback: transient confirm |
-| `click-ripple` | 400ms | out | manual click | **feedback: confirm click before frame catches up** |
-| `animate-exec-pulse` | 2s loop | in-out | `running` frame / live-step avatar | state: "agent is working" (the one ambient) |
-| `animate-spin-slow` | 1.5s loop | linear | step running / restart spinner | loading |
-| `animate-pulse`/ping | ~1–2s loop | in-out | running dot / manual ping | state (paired w/ color+text) |
-| `skeleton-frame` | 1.8s loop | linear | frame before first screenshot | loading: content coming |
-| color/border/ring | 150ms | standard | hover/focus/press | feedback: interactivity |
-| frame border+shadow / restart dim | 300ms | standard | enter/exit running; restart | state: emphasize active region |
+| `animate-slide-in` | 200ms | out | panel, dialog, sign-in card, Undo toast | orient: where content arrived |
+| `animate-spin-slow` | 1.5s loop | linear | pending command, running step | loading |
+| `transition-colors` | 150ms | standard | hover, focus, press | feedback: interactivity |
+
+Only `transform`, `opacity` and colors animate. Scripted scrolling checks `prefers-reduced-motion`.
 
 **Reject list:** bounce/spring; parallax; hover scale-ups; non-state "card lift"; confetti on
 completion (success = quiet pill + tone); loops on idle/static content; staggers >50ms/item or on
@@ -246,49 +208,33 @@ lists >8; **any motion that is the sole carrier of meaning** (must survive reduc
 motion is enforced globally and is a **release gate** — the end-state must be fully correct at 0ms.
 
 ## 6. Feedback & loading
-- **Optimistic-first:** send/pause/resume/stop/takeover/tab-switch commit client-side immediately;
-  backend reconciles. The user never waits on a round-trip to see a command register.
-- **Located > global:** the click ripple at the cursor makes ~500ms frame latency feel like ~0.
-- **Never blank a surface:** retain the last frame during reconnect/restart (dim, don't clear).
-- **Skeletons for first paint; spinners only for indeterminate in-flight steps.**
-- **Sub-200ms ops get no spinner** (copy/export resolve straight to success).
-- **Hide unavoidable latency behind a dismiss animation** (the 300ms stop→start under the dialog).
-- **Liveness = granularity:** char-level typing + per-step status make slow work feel honest, not
-  frozen — and when it *does* go quiet, the 12s **stall signal** says so explicitly.
-- **Latency thresholds:** <100ms instant (no feedback needed) · 100ms–1s show immediate ack
-  (optimistic state) · 1–10s show progress (live steps) · >12s show reassurance ("Still working…").
+- **Pending, then confirmed:** a command shows a spinner at once and changes state only when the server
+  accepts it. Never show success for something that may not have happened.
+- **Never blank a surface:** keep the last frame, dimmed, during reconnect and restart.
+- **No invented progress:** show the current stage as text, not as a position in a sequence.
+- **Latency thresholds:** over 100ms show pending; over 12s without an agent event say it is still working.
 
 ## 7. Error & recovery
-- **Decision-needed errors persist** (in-stream `role="alert"`, dialogs). **Transient/self-healing
-  errors use a toast.** Never the reverse.
-- **Task error:** red card in-stream + failed-step ✗ + frame overlay + toast/tone → read, adjust, re-send.
-- **Connection:** reconnecting (auto-backoff) → "Reconnected"; dead → banner/empty-state/palette Reconnect.
-- **Offline (device):** distinct banner copy; controls no-op gracefully; the typed instruction is preserved.
-- **Stall:** "Still working — this is taking longer than usual…" (not an error; prevents false freeze read).
-- **Undo:** Clear chat → 6s "Undo" toast restores the snapshot. (Pattern to extend to other
-  destructive ops as they appear.)
-- **Out-of-bounds manual click:** silently ignored (prevention).
-- **Form errors:** disabled-until-valid submit (prevention) over post-hoc validation.
-- **Simplify, don't polish:** per-character manual typing is fiddly and screen-reader-opaque. Keep
-  the explicit **Type-bar** as the primary, discoverable, accessible text path; treat raw keystroke
-  capture as a secondary convenience, and consider batching to word/blur boundaries.
+- **Command failed:** banner with the reason. Whatever the user typed is still there.
+- **Task failed:** red message in the chat; run again from History.
+- **Browser failed:** Restart browser in the browser pane.
+- **Damaged file:** say which list is affected, leave the file unchanged, offer to set it aside.
+- **Undo:** clearing the chat. Deleting a macro or login is confirmed first because it can't be undone.
+- **Form errors:** next to the field, with a specific instruction.
 
 ## 8. Accessibility (WCAG 2.2)
-- **Focus visible** (2.4.7): global 2px `accent-hover` ring, 2px offset; never removed without replacement.
+- **Focus visible** (2.4.7): global 2px `accent-text` ring, 2px offset; never removed without replacement.
 - **Focus order + trap** (2.4.3): dialogs/palette trap Tab and **restore focus to the trigger** on close.
 - **Skip link** (2.4.1): "Skip to content" → `#main-content`.
-- **Status messages** (4.1.3): `role="log" aria-live="polite"` for the conversation; `sr-only` live
-  region announces status + current action (covers step transitions and the stall signal); errors
-  `role="alert"`; toasts `role="status"`.
+- **Status messages** (4.1.3): conversation `role="log"`; run status `role="status"`; failures `role="alert"`.
 - **Name/role/value** (4.1.2): every control has an accessible name; tabs `role="tablist"` roving
   tabindex; resize `role="separator"` with `aria-valuenow`; manual view `role="application"`.
-- **Target size** (2.5.8): controls ≥ ~28–32px.
+- **Target size** (2.5.8): controls are at least 32px, and 44px in the mobile switcher and palette.
 - **Reduced motion** (2.3.3) and **reduced transparency**: honored; meaning never relies on motion or
   translucency alone (state always also carried by color + icon + text).
 - **Color is never the only signal** (1.4.1): status = color **and** text **and** icon.
-- **Forms** (1.3.1, 3.3.x): labels, correct `type`/`autoComplete`, disabled-until-valid.
-- **Open items:** audit contrast of tinted-on-screenshot text in light theme; add discrete
-  step-level `aria-live` if testing shows the log region under-announces.
+- **Forms** (1.3.1, 3.3.x): labels, correct `type`/`autoComplete`, field-level messages.
+- **Contrast** (1.4.3): at least 4.5:1 for all text in both themes, checked by `backend/e2e/app.mjs`.
 
 ## 9. AI trust & observability
 The product already realizes the core loop (**Intent → Plan → live Steps → Confidence/Risk → Memory
@@ -297,44 +243,22 @@ The product already realizes the core loop (**Intent → Plan → live Steps →
 and a **telemetry layer** so these moments are measurable. Design targets for the next backend
 iteration:
 
-- **Streaming partial results** ✅ — each `extract_data` emits a `partial_result`; the client appends
-  to a Results panel with a live "Gathering…" footer that flips to "Complete" on finish. (Chunk-level
-  — per extraction — not token-level.)
-- **Tool/stage indicators** ✅ — a coarse stage rail (Navigating · Reading · Acting · Verifying) maps
-  the loop's phases; emitted as `stage`, rendered above the conversation while running.
-- **Self-correction visibility** ✅ — on a failed action or a stuck page the agent emits
-  `self_correction` ("X didn't work — trying a different approach"); shown as an amber notice.
-- **"What changed" summary** ✅ — on completion the agent emits `summary` (actions taken, pages
-  visited, key facts) from its action log; rendered as a collapsible "What changed" card.
-- **Per-action confidence gate** ✅ — before irreversible clicks (delete/purchase/pay/checkout) the
-  agent emits `confirm_action` and blocks on a decision; the UI offers Approve / I'll do it / Skip
-  (`action_decision`), carrying the step's risk + confidence.
-- **Run history + replay** ✅ — every run is persisted (`runs.json`) and sent as `run_history`; the
-  History panel lists past runs with outcome + one-click re-run. **Limitation:** deterministic
-  retry-from-arbitrary-step mid-run isn't feasible with live browser state, so replay = re-run the
-  instruction (honest by design, not faked).
+- **Results** — each extraction is a message in the chat as it arrives.
+- **Stage** — Navigating, Reading, Acting or Checking, as text on the status line.
+- **Self-correction** — "Adjusting" note in the reasoning region after a failed action or a stuck page.
+- **Summary** — actions taken and pages visited after the run.
+- **Approval** — see J6. The decision is based on the real page control, not the model's wording.
+- **Run history** — the last 30 runs with outcome and steps. Running again repeats the task from the start.
 
 **Telemetry-worthy moments (instrumented now via `lib/telemetry.ts`):** `task_submit`,
-`task_replace_confirm`, `task_complete`, `task_error`, `task_stall`, `control_{pause,resume,stop,
-takeover,handback,restart_browser}`, `manual_click`, `browser_{navigate,switch_tab}`, `macro_run`,
-`chat_clear`/`chat_clear_undo`, `session_export`, `connection_{lost,restored}`,
-`connection_reconnect_manual`, `network_{offline,online}`, `command_palette_open`/`command_run`,
+`task_complete`, `task_ended`, `task_stall`, `control_{pause,resume,stop,
+takeover,handback,restart_browser,clear_session}`, `macro_run`,
+`chat_clear`/`chat_clear_undo`, `session_export`, `connection_{lost,restored}`, `command_palette_open`/`command_run`,
 `credential_submit` (event only — **never** values). Register a real sink with `setTelemetrySink()`.
 
 ## 10. Implementation-ready spec / prompt (design + engineering)
 
-**Done in v2 (frontend, shipped & verified `tsc`+`lint`+`next build`):**
-focus-trap (`hooks/useFocusTrap.ts`) wired into all dialogs; global offline/disconnected banner +
-`hooks/useOnlineStatus.ts`; restart freeze-frame (`isRestarting`); `skeleton-frame`; `↑/↓` history;
-`⌘/Ctrl+K` `components/CommandPalette.tsx`; soft-undo (`undoClearChat`); toast queue; stall detector
-(`isStalled`); skip link; `prefers-reduced-transparency` fallbacks; `lib/telemetry.ts`.
-
-**Shipped in v2.1 (backend + client, verified):** all six former backlog items —
-stage rail (`stage`), streamed partial results (`partial_result`), self-correction (`self_correction`),
-run summary (`summary`), per-action confidence gate (`confirm_action` / `action_decision`), and run
-history + re-run (`run_history`, persisted to `runs.json`). Backend in `agent.js`/`server.js`/
-`config.js`; client state in `AgentContext`; UI (`StageRail`, `AgentInsights`, `ActionConfirmDialog`,
-History panel) in `page.tsx`.
+Everything from the v1 and v2 backlogs has shipped. §11 lists it by version.
 
 **Remaining / explicitly out of scope (honest limits, not faked):**
 - **Token-level streaming** of agent prose/results — current streaming is chunk/step-level.
@@ -355,6 +279,11 @@ Flag any dead end, silent load, missing recovery, or motion-only meaning. Output
 production quality, not demo."*
 
 ## 11. Changelog
+- **v2.2 (2026-12-26):** Implemented the full-stack audit. The server owns run status and confirms every
+  command; reconnecting restores open requests. Added pairing, exact-origin sign-in, approvals bound to
+  one target, `incomplete`/`stopped`/`failed` outcomes, damaged-file recovery and session clearing.
+  Removed the stage rail, results panel, ripple, shimmer, pulse and tab stagger. Tokens now cover text
+  contrast, control sizes and scroll limits, and fonts are bundled. Checked by `npm test`.
 - **v2.1.1 (2026-06-14):** Added a **DeepSeek** provider (OpenAI-compatible, text-only) and a
   page-state **`txt`** field (readable article prose) so text-only models can read content pages —
   found via a live heavy task that flailed without it. Live-verified end-to-end on DeepSeek (a
