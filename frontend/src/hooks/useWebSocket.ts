@@ -1,89 +1,143 @@
 "use client";
 
-import { useEffect, useRef, useState, useCallback } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { ServerMessage } from "@/lib/protocol";
 
-type MessageHandler = (data: Record<string, unknown>) => void;
-type ConnectionState = "connecting" | "connected" | "reconnecting" | "disconnected";
+export type ConnectionState = "connecting" | "connected" | "reconnecting" | "disconnected" | "unpaired";
 
-export function useWebSocket(url: string) {
-  const wsRef = useRef<WebSocket | null>(null);
+const PAIRING_REQUIRED = 4001;
+const MAX_RETRIES = 12;
+const PING_MS = 15000;
+const PONG_DEADLINE_MS = 10000;
+// Stopping waits for the current browser action, which can take up to a minute.
+const REQUEST_TIMEOUT_MS = 75000;
+
+type Waiter = { resolve: (runId?: string) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> };
+
+const serverHost = () => `${window.location.hostname}:${process.env.NEXT_PUBLIC_WS_PORT || "8080"}`;
+
+async function pairWith(code: string) {
+  const res = await fetch(`${window.location.protocol}//${serverHost()}/session`, {
+    method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }),
+  }).catch(() => null);
+  if (!res) throw new Error("The agent server isn't responding. Check that it is running.");
+  if (!res.ok) throw new Error("That code isn't valid any more. Use the newest link in the terminal.");
+}
+
+// The code in the opened link works once, so it is read once and removed from the address bar.
+let linkPairing: Promise<void> | null = null;
+function pairFromLink() {
+  const code = new URLSearchParams(window.location.hash.slice(1)).get("pair");
+  if (code) {
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    linkPairing = pairWith(code).catch(() => {});
+  }
+  return linkPairing ?? Promise.resolve();
+}
+
+export function useWebSocket(onMessage: (message: ServerMessage) => void) {
   const [connectionState, setConnectionState] = useState<ConnectionState>("connecting");
-  const handlersRef = useRef<Map<string, MessageHandler>>(new Map());
-  const reconnectTimeoutRef = useRef<NodeJS.Timeout>();
-  const heartbeatRef = useRef<NodeJS.Timeout>();
+  const socketRef = useRef<WebSocket | null>(null);
+  const waitersRef = useRef(new Map<string, Waiter>());
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout>>();
   const retriesRef = useRef(0);
-  const maxRetries = 50;
+  const onMessageRef = useRef(onMessage);
+  onMessageRef.current = onMessage;
 
   const connect = useCallback(() => {
-    if (wsRef.current?.readyState === WebSocket.OPEN) return;
+    clearTimeout(retryTimerRef.current);
+    const ws = new WebSocket(`${window.location.protocol === "https:" ? "wss" : "ws"}://${serverHost()}`);
+    socketRef.current = ws;
+    let pingTimer: ReturnType<typeof setTimeout>;
+    let pongTimer: ReturnType<typeof setTimeout>;
 
-    const token = process.env.NEXT_PUBLIC_WS_AUTH_TOKEN || "surfagent_dev_token_2026";
-    const authenticatedUrl = `${url}${url.includes("?") ? "&" : "?"}token=${token}`;
-    const ws = new WebSocket(authenticatedUrl);
-
-    ws.onopen = () => {
-      setConnectionState("connected");
-      retriesRef.current = 0;
-      // Start heartbeat — ping every 30s to detect stale connections
-      clearInterval(heartbeatRef.current);
-      heartbeatRef.current = setInterval(() => {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: "ping" }));
-        }
-      }, 30000);
+    const ended = (code?: number) => {
+      if (socketRef.current !== ws) return;
+      socketRef.current = null;
+      clearTimeout(pingTimer);
+      clearTimeout(pongTimer);
+      waitersRef.current.forEach((waiter) => {
+        clearTimeout(waiter.timer);
+        waiter.reject(new Error("The connection dropped before this was confirmed."));
+      });
+      waitersRef.current.clear();
+      if (code === PAIRING_REQUIRED) return setConnectionState("unpaired");
+      if (++retriesRef.current > MAX_RETRIES) return setConnectionState("disconnected");
+      setConnectionState("reconnecting");
+      retryTimerRef.current = setTimeout(connect, Math.min(1000 * 2 ** (retriesRef.current - 1), 10000));
+    };
+    const schedulePing = () => {
+      pingTimer = setTimeout(() => {
+        ws.send(JSON.stringify({ type: "ping" }));
+        // A half-open socket never fires "close" by itself.
+        pongTimer = setTimeout(() => { ended(); ws.close(); }, PONG_DEADLINE_MS);
+      }, PING_MS);
     };
 
+    ws.onopen = schedulePing;
     ws.onmessage = (event) => {
-      try {
-        const data = JSON.parse(event.data) as Record<string, unknown>;
-        if (data.type === "pong") return; // Heartbeat response, ignore
-        const handler = handlersRef.current.get(data.type as string);
-        if (handler) handler(data);
-      } catch { /* ignore parse errors */ }
-    };
-
-    ws.onclose = () => {
-      clearInterval(heartbeatRef.current);
-      retriesRef.current++;
-      if (retriesRef.current >= maxRetries) {
-        setConnectionState("disconnected");
+      if (socketRef.current !== ws) return;
+      const message = JSON.parse(event.data) as ServerMessage;
+      if (message.type === "pong") {
+        clearTimeout(pongTimer);
+        return schedulePing();
+      }
+      if (message.type === "snapshot") {
+        retriesRef.current = 0;
+        setConnectionState("connected");
+      }
+      if (message.type === "ack" || message.type === "rejected") {
+        const waiter = message.requestId ? waitersRef.current.get(message.requestId) : undefined;
+        if (!waiter) return;
+        waitersRef.current.delete(message.requestId!);
+        clearTimeout(waiter.timer);
+        if (message.type === "ack") waiter.resolve(message.runId);
+        else waiter.reject(new Error(message.message));
         return;
       }
-      setConnectionState("reconnecting");
-      const delay = Math.min(1000 * Math.pow(2, retriesRef.current - 1), 10000);
-      reconnectTimeoutRef.current = setTimeout(connect, delay);
+      onMessageRef.current(message);
     };
-
-    ws.onerror = () => ws.close();
-    wsRef.current = ws;
-  }, [url]);
+    ws.onclose = (event) => ended(event.code);
+  }, []);
 
   useEffect(() => {
-    connect();
+    let cancelled = false;
+    const waiters = waitersRef.current;
+    pairFromLink().then(() => { if (!cancelled) connect(); });
     return () => {
-      clearTimeout(reconnectTimeoutRef.current);
-      clearInterval(heartbeatRef.current);
-      wsRef.current?.close();
+      cancelled = true;
+      clearTimeout(retryTimerRef.current);
+      waiters.forEach((waiter) => clearTimeout(waiter.timer));
+      waiters.clear();
+      const ws = socketRef.current;
+      socketRef.current = null;
+      ws?.close();
     };
   }, [connect]);
 
-  const send = useCallback((type: string, payload?: Record<string, unknown>) => {
-    if (wsRef.current?.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type, ...payload }));
-    }
-  }, []);
+  // Resolves when the server accepts the command and rejects with a readable reason otherwise.
+  const request = useCallback((type: string, payload: Record<string, unknown> = {}) => new Promise<string | undefined>((resolve, reject) => {
+    const ws = socketRef.current;
+    if (ws?.readyState !== WebSocket.OPEN) return reject(new Error("You're not connected to the agent server, so nothing was sent."));
+    const requestId = crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
+    const timer = setTimeout(() => {
+      waitersRef.current.delete(requestId);
+      reject(new Error("The agent server didn't confirm this in time."));
+    }, REQUEST_TIMEOUT_MS);
+    waitersRef.current.set(requestId, { resolve, reject, timer });
+    ws.send(JSON.stringify({ type, requestId, ...payload }));
+  }), []);
 
-  const on = useCallback((type: string, handler: MessageHandler) => {
-    handlersRef.current.set(type, handler);
-  }, []);
-
-  // Manual recovery for the dead-end state after auto-retries are exhausted.
   const reconnect = useCallback(() => {
-    clearTimeout(reconnectTimeoutRef.current);
     retriesRef.current = 0;
     setConnectionState("connecting");
     connect();
   }, [connect]);
 
-  return { isConnected: connectionState === "connected", connectionState, send, on, reconnect };
+  const pair = useCallback(async (code: string) => {
+    await pairWith(code);
+    reconnect();
+  }, [reconnect]);
+
+  return { connectionState, request, reconnect, pair };
 }

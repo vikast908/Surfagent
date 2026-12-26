@@ -1,431 +1,235 @@
 "use client";
 
-import { useState, useRef, useEffect, useMemo, memo } from "react";
+import { memo, useEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
+import { MAX_TASK_LENGTH, hostOf } from "@/lib/protocol";
+import type { StepEntry } from "@/lib/protocol";
+import type { ChatMessage } from "@/lib/runState";
+import { Icon, IconButton, Spinner, inputClass } from "@/components/ui";
 
-export interface StepEntry {
-  id: string;
-  label: string;
-  status: "running" | "done" | "failed";
-  detail?: string;
-}
+const EXAMPLES = [
+  "Find the three top stories on Hacker News and summarize each one",
+  "Compare the price of a Raspberry Pi 5 on two shops",
+  "Look up tomorrow's weather in Mumbai",
+];
+const NEAR_BOTTOM_PX = 120;
 
-export interface ChatMessage {
-  id: string;
-  role: "user" | "agent" | "system" | "error";
-  content: string;
-  timestamp: Date;
-  steps?: StepEntry[];
-}
+const STEP_ICON: Record<StepEntry["status"], ReactNode> = {
+  running: <span className="text-accent-text"><Spinner /></span>,
+  done: <Icon name="check" className="w-3.5 h-3.5 text-success" />,
+  failed: <Icon name="close" className="w-3.5 h-3.5 text-error" />,
+  skipped: <Icon name="minus" className="w-3.5 h-3.5 text-text-muted" />,
+};
 
-export interface SavedCredential {
-  id: string;
-  domain: string;
-  label: string;
-  fields: string[];
-  createdAt: string;
-}
-
-interface ChatPanelProps {
-  messages: ChatMessage[];
-  steps: StepEntry[];
-  onSendMessage: (message: string) => void;
-  onClearChat: () => void;
-  onExportLog: () => void;
-  isConnected: boolean;
-  onToast: (message: string) => void;
-  credentialRequest: { fields: string[] } | null;
-  onCredentialSubmit: (creds: Record<string, string>) => void;
-  currentUrl: string;
-}
-
-const StepItem = memo(function StepItem({ step }: { step: StepEntry }) {
-  const [expanded, setExpanded] = useState(false);
+function StepList({ steps }: { steps: StepEntry[] }) {
   return (
-    <div className="flex items-start gap-2 py-0.5">
-      <div className="mt-[3px] flex-shrink-0">
-        {step.status === "done" && (
-          <svg aria-hidden="true" className="w-3.5 h-3.5 text-success" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
-            <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-          </svg>
-        )}
-        {step.status === "running" && (
-          <div className="w-3.5 h-3.5 rounded-full border-[2px] border-accent border-t-transparent animate-spin-slow" role="img" aria-label="In progress" />
-        )}
-        {step.status === "failed" && (
-          <svg aria-hidden="true" className="w-3.5 h-3.5 text-error" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
-            <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-          </svg>
-        )}
+    <ul className="space-y-1">
+      {steps.map((step) => (
+        <li key={step.id} className="flex items-start gap-2 text-xs font-mono">
+          <span className="mt-0.5">{STEP_ICON[step.status]}</span>
+          <span className="sr-only">{step.status}: </span>
+          <span className={`min-w-0 break-words ${step.status === "failed" ? "text-error" : "text-text-secondary"}`}>{step.detail}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function StepGroup({ steps }: { steps: StepEntry[] }) {
+  const count = (status: StepEntry["status"]) => steps.filter((step) => step.status === status).length;
+  const notes = [`${count("done")} done`, count("failed") && `${count("failed")} failed`, count("skipped") && `${count("skipped")} skipped`];
+  return (
+    <details className="mt-2 text-xs text-text-muted">
+      <summary className="cursor-pointer min-h-control flex items-center hover:text-text-primary">Steps: {notes.filter(Boolean).join(", ")}</summary>
+      <div className="max-h-panel overflow-y-auto pt-1"><StepList steps={steps} /></div>
+    </details>
+  );
+}
+
+function CopyButton({ text }: { text: string }) {
+  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
+  useEffect(() => {
+    if (state === "idle") return;
+    const timer = setTimeout(() => setState("idle"), 2000);
+    return () => clearTimeout(timer);
+  }, [state]);
+  const label = { idle: "Copy message", copied: "Copied", failed: "Copy failed. Select the text instead." }[state];
+  return (
+    <IconButton icon={state === "copied" ? "check" : state === "failed" ? "close" : "copy"} label={label}
+      onClick={() => {
+        Promise.resolve().then(() => navigator.clipboard.writeText(text)).then(() => setState("copied"), () => setState("failed"));
+      }} />
+  );
+}
+
+const Message = memo(function Message({ message }: { message: ChatMessage }) {
+  if (message.role === "user") {
+    return (
+      <div className="flex items-start gap-3 pt-4 border-t border-border-subtle">
+        <Icon name="user" className="w-4 h-4 mt-0.5 text-text-muted" />
+        <p className="min-w-0 text-sm text-text-primary font-medium whitespace-pre-wrap break-words">{message.content}</p>
       </div>
-      <div className="flex-1 min-w-0">
-        <button
-          onClick={() => step.detail && setExpanded(!expanded)}
-          aria-expanded={step.detail ? expanded : undefined}
-          disabled={!step.detail}
-          className={`text-[13px] font-mono text-left leading-snug break-words ${
-            step.status === "done" ? "text-text-muted" : step.status === "failed" ? "text-error" : "text-text-secondary"
-          } ${step.detail ? "hover:text-text-primary cursor-pointer" : "cursor-default"}`}
-        >
-          {step.label}
-          {step.detail && <span aria-hidden="true" className="text-text-muted ml-1">{expanded ? "▾" : "▸"}</span>}
-        </button>
-        {expanded && step.detail && <p className="text-xs text-text-muted font-mono mt-0.5 pl-0.5 break-words">{step.detail}</p>}
+    );
+  }
+  if (message.role === "error") {
+    return (
+      <div role="alert" className="bg-error/10 border border-error/40 rounded-card px-3 py-2 text-xs text-error break-words">
+        {message.content}
+        {message.steps && message.steps.length > 0 && <StepGroup steps={message.steps} />}
       </div>
+    );
+  }
+  if (message.role === "plan") {
+    return <p className="pl-7 text-xs text-text-muted leading-relaxed break-words"><span className="font-semibold">Plan:</span> {message.content}</p>;
+  }
+  return (
+    <div className="flex items-start gap-3">
+      <Icon name={message.role === "data" ? "check" : "bolt"} className={`w-4 h-4 mt-2 ${message.role === "data" ? "text-success" : "text-accent-text"}`} />
+      <div className="flex-1 min-w-0 pt-1.5">
+        {message.role === "data" ? (
+          <>
+            <p className="text-xs font-semibold text-text-secondary mb-1">Found on {hostOf(message.url || "")}</p>
+            <pre tabIndex={0} aria-label="Extracted data" className="max-h-panel overflow-auto bg-bg-surface text-text-secondary text-xs p-3 rounded-btn border border-border-subtle whitespace-pre-wrap break-words font-mono">{message.content}</pre>
+          </>
+        ) : (
+          <p className="text-sm text-text-secondary whitespace-pre-wrap leading-relaxed break-words">{message.content}</p>
+        )}
+        {message.steps && message.steps.length > 0 && <StepGroup steps={message.steps} />}
+      </div>
+      <CopyButton text={message.content} />
     </div>
   );
 });
 
-// Collapsed step group — shows summary, expands on click
-function StepGroup({ steps }: { steps: StepEntry[] }) {
-  const [expanded, setExpanded] = useState(false);
-  const doneCount = steps.filter((s) => s.status === "done").length;
-  const failedCount = steps.filter((s) => s.status === "failed").length;
-
-  if (steps.length <= 2) {
-    return <>{steps.map((s) => <StepItem key={s.id} step={s} />)}</>;
-  }
-
-  return (
-    <div>
-      <button onClick={() => setExpanded(!expanded)} aria-expanded={expanded}
-        className="flex items-center gap-2 text-xs text-text-muted hover:text-text-secondary py-1 w-full text-left">
-        <span aria-hidden="true">{expanded ? "▾" : "▸"}</span>
-        <span>{doneCount} completed{failedCount > 0 ? `, ${failedCount} failed` : ""} — {steps.length} steps</span>
-      </button>
-      {expanded && steps.map((s) => <StepItem key={s.id} step={s} />)}
-    </div>
-  );
+interface ChatPanelProps {
+  messages: ChatMessage[];
+  liveSteps: StepEntry[];
+  draft: string;
+  onDraftChange: (draft: string) => void;
+  onSubmit: (task: string) => void;
+  onClear: () => void;
+  onExport: () => void;
+  isConnected: boolean;
+  isSending: boolean;
+  children?: ReactNode;
 }
 
-function CredentialForm({ fields, onSubmit, currentUrl }: { fields: string[]; onSubmit: (creds: Record<string, string>) => void; currentUrl?: string }) {
-  const [values, setValues] = useState<Record<string, string>>(() => {
-    const init: Record<string, string> = {};
-    fields.forEach((f) => (init[f] = ""));
-    return init;
-  });
-  const [saveToVault, setSaveToVault] = useState(true);
+export default function ChatPanel({ messages, liveSteps, draft, onDraftChange, onSubmit, onClear, onExport, isConnected, isSending, children }: ChatPanelProps) {
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const followRef = useRef(true);
+  const [historyIndex, setHistoryIndex] = useState(-1);
+  const [showEmptyError, setShowEmptyError] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (Object.values(values).some((v) => !v.trim())) return;
-    // Attach save flag and domain
-    let domain = "";
-    try { domain = new URL(currentUrl || "").hostname.replace("www.", ""); } catch { /* ignore */ }
-    const payload: Record<string, string | boolean> = { ...values };
-    if (saveToVault && domain) {
-      payload._save = true;
-      payload._domain = domain;
-      payload._label = domain;
-    }
-    onSubmit(payload as unknown as Record<string, string>);
-  };
-
-  const fieldLabel = (f: string) => {
-    const lower = f.toLowerCase();
-    if (lower.includes("pass")) return "Password";
-    if (lower.includes("email")) return "Email";
-    if (lower.includes("user")) return "Username";
-    if (lower.includes("phone")) return "Phone";
-    return f.charAt(0).toUpperCase() + f.slice(1);
-  };
-
-  const fieldType = (f: string) => {
-    const lower = f.toLowerCase();
-    if (lower.includes("pass")) return "password";
-    if (lower.includes("email")) return "email";
-    return "text";
-  };
-
-  return (
-    <form onSubmit={handleSubmit} className="animate-slide-in" aria-label="Enter login credentials">
-      <div className="flex items-start gap-3">
-        <div className="w-7 h-7 rounded-full bg-warning/10 border border-warning/20 flex items-center justify-center flex-shrink-0 mt-0.5">
-          <svg aria-hidden="true" className="w-3.5 h-3.5 text-warning" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-            <path strokeLinecap="round" strokeLinejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
-          </svg>
-        </div>
-        <div className="flex-1 bg-bg-elevated/50 rounded-card px-4 py-3 border border-border-subtle space-y-3">
-          <p className="text-xs text-text-secondary">Credentials are encrypted and stored locally. Never sent to any server.</p>
-          {fields.map((field) => {
-            const id = `cred-${field}`;
-            return (
-              <div key={field}>
-                <label htmlFor={id} className="block text-xs font-medium text-text-secondary mb-1">{fieldLabel(field)}</label>
-                <input
-                  id={id}
-                  type={fieldType(field)}
-                  value={values[field]}
-                  onChange={(e) => setValues((prev) => ({ ...prev, [field]: e.target.value }))}
-                  placeholder={fieldLabel(field)}
-                  className="w-full bg-bg-elevated text-text-primary text-sm rounded-btn px-3 py-2 border border-border-strong focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent/40 placeholder:text-text-muted transition-colors duration-150"
-                  autoComplete={fieldType(field) === "password" ? "current-password" : fieldType(field) === "email" ? "email" : "username"}
-                />
-              </div>
-            );
-          })}
-          <label className="flex items-center gap-2 cursor-pointer">
-            <input type="checkbox" checked={saveToVault} onChange={(e) => setSaveToVault(e.target.checked)}
-              className="w-4 h-4 rounded accent-accent" />
-            <span className="text-xs text-text-secondary">Save credentials for next time</span>
-          </label>
-          <button type="submit" disabled={Object.values(values).some((v) => !v.trim())}
-            className="w-full py-2.5 text-sm font-medium rounded-btn bg-accent text-white hover:bg-accent-hover disabled:opacity-40 disabled:cursor-not-allowed transition-colors duration-150">
-            Sign In
-          </button>
-        </div>
-      </div>
-    </form>
-  );
-}
-
-const EXAMPLE_TASKS = [
-  "Go to Google and search for AI news",
-  "Open LinkedIn and search for product manager jobs",
-  "Go to Amazon and find the best-rated headphones",
-];
-
-export default function ChatPanel({
-  messages, steps, onSendMessage, onClearChat, onExportLog, isConnected, onToast,
-  credentialRequest, onCredentialSubmit, currentUrl,
-}: ChatPanelProps) {
-  const [input, setInput] = useState("");
-  const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [histIdx, setHistIdx] = useState(-1); // -1 = not browsing history
-  const endRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
-
-  // Prior instructions, newest last — recalled with ↑/↓ from the input (terminal/Linear pattern).
-  const userMsgs = useMemo(() => messages.filter((m) => m.role === "user").map((m) => m.content), [messages]);
+  // Follow new content only while the reader is already at the bottom.
+  const hasPrompt = Boolean(children);
+  useEffect(() => {
+    const node = scrollRef.current;
+    if (!node || !(followRef.current || hasPrompt)) return;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    node.scrollTo({ top: node.scrollHeight, behavior: reduced ? "auto" : "smooth" });
+  }, [messages, liveSteps, hasPrompt]);
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, steps, credentialRequest]);
+    const input = inputRef.current;
+    if (!input) return;
+    input.style.height = "auto";
+    input.style.height = `${input.scrollHeight + 2}px`;
+  }, [draft]);
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!input.trim() || !isConnected) return;
-    onSendMessage(input.trim());
-    setInput("");
-    setHistIdx(-1);
+  const tooLong = draft.trim().length > MAX_TASK_LENGTH;
+  const error = tooLong
+    ? `Shorten this by ${draft.trim().length - MAX_TASK_LENGTH} characters. The limit is ${MAX_TASK_LENGTH}.`
+    : showEmptyError && !draft.trim() ? "Describe a task first." : "";
+
+  const submit = () => {
+    if (!draft.trim()) return setShowEmptyError(true);
+    if (tooLong || !isConnected || isSending) return;
+    followRef.current = true;
+    setHistoryIndex(-1);
+    onSubmit(draft.trim());
   };
 
-  // ↑/↓ walks the instruction history when the field is empty or already browsing,
-  // without hijacking normal cursor movement while editing.
-  const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "ArrowUp") {
-      if (userMsgs.length === 0) return;
-      if (input !== "" && histIdx === -1) return;
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (e.nativeEvent.isComposing) return;
+    if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      const next = histIdx === -1 ? userMsgs.length - 1 : Math.max(0, histIdx - 1);
-      setHistIdx(next);
-      setInput(userMsgs[next]);
-    } else if (e.key === "ArrowDown") {
-      if (histIdx === -1) return;
-      e.preventDefault();
-      const next = histIdx + 1;
-      if (next >= userMsgs.length) { setHistIdx(-1); setInput(""); }
-      else { setHistIdx(next); setInput(userMsgs[next]); }
+      submit();
+      return;
     }
-  };
-
-  const copyMessage = (id: string, content: string) => {
-    navigator.clipboard?.writeText(content)
-      .then(() => { setCopiedId(id); onToast("Copied to clipboard"); setTimeout(() => setCopiedId((c) => (c === id ? null : c)), 1500); })
-      .catch(() => onToast("Couldn't copy"));
+    const past = messages.filter((message) => message.role === "user").map((message) => message.content).reverse();
+    const browsing = historyIndex >= 0;
+    if (e.key === "ArrowUp" && (browsing || !draft) && historyIndex < past.length - 1) {
+      e.preventDefault();
+      onDraftChange(past[historyIndex + 1]);
+      setHistoryIndex(historyIndex + 1);
+    } else if (e.key === "ArrowDown" && browsing) {
+      e.preventDefault();
+      onDraftChange(past[historyIndex - 1] ?? "");
+      setHistoryIndex(historyIndex - 1);
+    }
   };
 
   return (
     <div className="flex flex-col flex-1 min-h-0">
-      {/* Messages */}
-      <div className="flex-1 overflow-y-auto px-5 py-4" role="log" aria-label="Conversation" aria-live="polite">
-        {messages.length === 0 && steps.length === 0 && (
-          <div className="flex items-center justify-center h-full">
-            <div className="text-center max-w-[300px]">
-              <div className="w-14 h-14 rounded-2xl bg-accent/10 border border-accent/20 flex items-center justify-center mx-auto mb-5">
-                <svg aria-hidden="true" className="w-7 h-7 text-accent-text" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M21 12a9 9 0 01-9 9m9-9a9 9 0 00-9-9m9 9H3m9 9a9 9 0 01-9-9m9 9c1.657 0 3-4.03 3-9s-1.343-9-3-9m0 18c-1.657 0-3-4.03-3-9s1.343-9 3-9" />
-                </svg>
-              </div>
-              <h2 className="text-lg font-semibold text-text-primary mb-1">SurfAgent</h2>
-              <p className="text-sm text-text-secondary mb-6">Tell me what to do in the browser</p>
-
-              {/* Example tasks — populate the input so the user can edit before sending */}
-              <div className="space-y-2">
-                <p className="text-[11px] uppercase tracking-wider text-text-muted mb-1">Try an example</p>
-                {EXAMPLE_TASKS.map((task) => (
-                  <button
-                    key={task}
-                    onClick={() => { setInput(task); inputRef.current?.focus(); }}
-                    className="w-full text-left text-xs text-text-secondary bg-bg-surface hover:bg-bg-elevated border border-border-subtle hover:border-accent/50 rounded-lg px-4 py-3 transition-all duration-200"
-                  >
-                    {task}
+      <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-4 py-4"
+        onScroll={(e) => {
+          const node = e.currentTarget;
+          followRef.current = node.scrollHeight - node.scrollTop - node.clientHeight < NEAR_BOTTOM_PX;
+        }}>
+        {messages.length === 0 && liveSteps.length === 0 && !children && (
+          <div className="max-w-md mx-auto py-8">
+            <h2 className="text-lg font-semibold text-text-primary">What should I do in the browser?</h2>
+            <p className="mt-1 text-sm text-text-secondary">Describe the result you want. You can watch, pause or take over at any time.</p>
+            <p className="mt-6 mb-2 text-xs font-semibold text-text-muted">Examples</p>
+            <ul className="space-y-2">
+              {EXAMPLES.map((example) => (
+                <li key={example}>
+                  <button type="button" onClick={() => { onDraftChange(example); inputRef.current?.focus(); }}
+                    className="w-full text-left text-sm text-text-secondary bg-bg-surface border border-border-subtle rounded-btn px-3 py-2.5 transition-colors duration-150 hover:text-text-primary hover:border-border-strong">
+                    {example}
                   </button>
-                ))}
-              </div>
-            </div>
+                </li>
+              ))}
+            </ul>
           </div>
         )}
-
         <div className="space-y-4">
-          {messages.map((msg, idx) => {
-            // Add separator between user messages (= new tasks)
-            const showSep = msg.role === "user" && idx > 0;
-
-            // Check if this is an extracted data message
-            let isExtractedData = false;
-            let extractedContent = msg.content;
-            if (msg.role === "agent" && msg.content.includes("**Extracted Data:**")) {
-              isExtractedData = true;
-              extractedContent = msg.content.replace("**Extracted Data:**\n```json\n", "").replace("\n```", "");
-            }
-
-            // Check if this is a macro plan message
-            let isPlan = false;
-            let planContent = msg.content;
-            if (msg.role === "agent" && msg.content.startsWith("**Plan:** ")) {
-              isPlan = true;
-              planContent = msg.content.replace("**Plan:** ", "");
-            }
-
-            return (
-              <div key={msg.id}>
-                {showSep && <div className="border-t border-border-subtle/50 my-5" />}
-                <div className="animate-slide-in">
-                  {msg.role === "user" ? (
-                    <div className="flex items-start gap-3">
-                      <div className="w-7 h-7 rounded-full bg-bg-elevated border border-border-subtle flex items-center justify-center flex-shrink-0 mt-0.5 shadow-sm">
-                        <svg aria-hidden="true" className="w-3.5 h-3.5 text-text-secondary" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                          <path strokeLinecap="round" strokeLinejoin="round" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
-                        </svg>
-                      </div>
-                      <p className="text-sm text-text-primary font-medium pt-1">{msg.content}</p>
-                    </div>
-                  ) : msg.role === "error" ? (
-                    <div role="alert" className="ml-10 bg-error/10 border border-error/30 rounded-lg px-3 py-2">
-                      <p className="text-xs text-error font-medium break-words">{msg.content}</p>
-                    </div>
-                  ) : msg.role === "agent" ? (
-                    <div className="flex items-start gap-3">
-                      <div className="w-7 h-7 rounded-full bg-accent/10 border border-accent/20 flex items-center justify-center flex-shrink-0 mt-0.5 shadow-sm">
-                        <svg aria-hidden="true" className="w-3.5 h-3.5 text-accent-text" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-                          <path strokeLinecap="round" strokeLinejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
-                        </svg>
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        {msg.steps && msg.steps.length > 0 && (
-                          <div className="bg-bg-elevated/30 rounded-lg px-3 py-2 border border-border-subtle/50 mb-2">
-                            <StepGroup steps={msg.steps} />
-                          </div>
-                        )}
-                        <div className="group relative">
-                          {isExtractedData ? (
-                            <div className="mt-1">
-                              <div className="flex items-center gap-2 mb-2">
-                                <svg aria-hidden="true" className="w-3.5 h-3.5 text-success" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                                  <path strokeLinecap="round" strokeLinejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
-                                </svg>
-                                <span className="text-[11px] font-bold uppercase tracking-wider text-success">Data Extracted</span>
-                              </div>
-                              <pre className="bg-bg text-text-secondary text-xs p-3 rounded-lg border border-border-subtle overflow-x-auto whitespace-pre-wrap font-mono shadow-inner">
-                                {extractedContent}
-                              </pre>
-                            </div>
-                          ) : isPlan ? (
-                            <div className="mt-1 px-3 py-2 bg-accent/5 border border-accent/20 rounded-lg">
-                              <p className="text-xs text-text-secondary leading-relaxed font-medium italic">{planContent}</p>
-                            </div>
-                          ) : (
-                            <p className="text-[13px] text-text-secondary whitespace-pre-wrap leading-relaxed pr-8">{msg.content}</p>
-                          )}
-                          <button onClick={() => copyMessage(msg.id, msg.content)}
-                            aria-label={copiedId === msg.id ? "Copied" : "Copy message"}
-                            className="absolute top-0 right-0 opacity-60 hover:opacity-100 focus-visible:opacity-100 p-1.5 rounded-md bg-bg-surface border border-border-subtle text-text-muted hover:text-text-primary transition-all shadow-sm min-h-[28px] min-w-[28px] flex items-center justify-center">
-                            {copiedId === msg.id ? (
-                              <svg aria-hidden="true" className="w-3.5 h-3.5 text-success" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-                                <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                              </svg>
-                            ) : (
-                              <svg aria-hidden="true" className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                                <path strokeLinecap="round" strokeLinejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
-                              </svg>
-                            )}
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="ml-10 px-3 py-2 bg-warning/5 border border-warning/20 rounded-lg">
-                      <p className="text-xs text-warning break-words">{msg.content}</p>
-                    </div>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-
-          {/* Live steps */}
-          {steps.length > 0 && (
-            <div className="flex items-start gap-3 animate-slide-in">
-              <div className="w-7 h-7 rounded-full bg-accent/10 border border-accent/20 flex items-center justify-center flex-shrink-0 mt-0.5 animate-exec-pulse">
-                <svg aria-hidden="true" className="w-3.5 h-3.5 text-accent-text" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
-                </svg>
-              </div>
-              <div className="flex-1 bg-bg-surface rounded-lg px-3 py-2 border border-border-subtle">
-                {steps.map((s) => <StepItem key={s.id} step={s} />)}
-              </div>
-            </div>
-          )}
-
-          {/* Credential form */}
-          {credentialRequest && (
-            <CredentialForm fields={credentialRequest.fields} onSubmit={onCredentialSubmit} currentUrl={currentUrl} />
-          )}
-        </div>
-        <div ref={endRef} />
-      </div>
-
-      {/* Input */}
-      <div className="px-4 pb-5 pt-3 border-t border-border-subtle/30">
-        <form onSubmit={handleSubmit} className="relative">
-          <label htmlFor="task-input" className="sr-only">Task instruction</label>
-          <input
-            id="task-input"
-            ref={inputRef}
-            type="text"
-            value={input}
-            onChange={(e) => { setInput(e.target.value); setHistIdx(-1); }}
-            onKeyDown={handleInputKeyDown}
-            placeholder={!isConnected ? "Connecting..." : "What should I do?  (↑ for history)"}
-            disabled={!isConnected}
-            className="w-full bg-bg-elevated text-text-primary text-sm rounded-card px-4 py-3.5 pr-20 border border-border-strong focus:outline-none focus:border-accent focus:ring-2 focus:ring-accent/40 placeholder:text-text-muted disabled:opacity-40 transition-all duration-150"
-          />
-          <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
-            {messages.length > 0 && (
-              <>
-                <button type="button" onClick={onExportLog} aria-label="Export session log"
-                  className="w-9 h-9 flex items-center justify-center rounded-lg text-text-muted hover:text-text-primary hover:bg-bg-surface transition-colors duration-150">
-                  <svg aria-hidden="true" className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-                  </svg>
-                </button>
-                <button type="button" onClick={onClearChat} aria-label="Clear chat"
-                  className="w-9 h-9 flex items-center justify-center rounded-lg text-text-muted hover:text-text-primary hover:bg-bg-surface transition-colors duration-150">
-                  <svg aria-hidden="true" className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-                  </svg>
-                </button>
-              </>
-            )}
-            <button type="submit" disabled={!isConnected || !input.trim()} aria-label="Send instruction"
-              className="w-9 h-9 flex items-center justify-center rounded-lg bg-accent hover:bg-accent-hover text-white disabled:opacity-30 disabled:cursor-not-allowed transition-colors duration-150">
-              <svg aria-hidden="true" className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M4.5 10.5L12 3m0 0l7.5 7.5M12 3v18" />
-              </svg>
-            </button>
+          <div role="log" aria-label="Conversation" className="space-y-4">
+            {messages.map((message) => <Message key={message.id} message={message} />)}
           </div>
-        </form>
+          {liveSteps.length > 0 && (
+            <section aria-label="Current steps" className="bg-bg-surface rounded-card px-3 py-2 border border-border-subtle">
+              <div className="max-h-panel overflow-y-auto"><StepList steps={liveSteps} /></div>
+            </section>
+          )}
+          {children}
+        </div>
       </div>
+
+      <form onSubmit={(e) => { e.preventDefault(); submit(); }} className="flex-shrink-0 px-4 py-3 border-t border-border-subtle">
+        <label htmlFor="task-input" className="sr-only">Task</label>
+        <textarea id="task-input" ref={inputRef} rows={1} value={draft} onKeyDown={onKeyDown}
+          onChange={(e) => { onDraftChange(e.target.value); setHistoryIndex(-1); setShowEmptyError(false); }}
+          placeholder={isConnected ? "Describe a task" : "Waiting for the agent server. You can keep typing."}
+          aria-invalid={Boolean(error)} aria-describedby="task-note"
+          className={`${inputClass} block max-h-composer resize-none overflow-y-auto`} />
+        <div className="flex items-center gap-1 mt-2">
+          <p id="task-note" role={error ? "alert" : undefined} className={`flex-1 text-xs ${error ? "text-error" : "text-text-muted"}`}>
+            {error || "Enter to send, Shift+Enter for a new line"}
+          </p>
+          {messages.length > 0 && (
+            <>
+              <IconButton icon="download" label="Export chat" onClick={onExport} />
+              <IconButton icon="trash" label="Clear chat" onClick={onClear} />
+            </>
+          )}
+          <button type="submit" aria-label="Send task" disabled={!isConnected || isSending || tooLong}
+            className="inline-flex items-center justify-center min-h-control min-w-control rounded-btn bg-accent text-on-accent transition-colors duration-150 hover:bg-accent-hover disabled:opacity-50 disabled:cursor-not-allowed">
+            {isSending ? <Spinner /> : <Icon name="send" />}
+          </button>
+        </div>
+      </form>
     </div>
   );
 }
