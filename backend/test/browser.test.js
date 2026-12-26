@@ -286,6 +286,23 @@ test("a crashed page is reported, and an agent at work gets a fresh browser", as
   assert.ok(await browser.page.locator("#buy").isVisible());
 });
 
+test("a fresh browser opened while the crashed one closes isn't reported as crashed", async () => {
+  await open("/shop");
+  const states = [];
+  browser.onState = (state) => states.push(state);
+  const old = browser.browser;
+  const close = old.close.bind(old);
+  let finish;
+  const closed = new Promise((resolve) => { old.close = () => new Promise((ok) => { finish = ok; }).then(close).finally(resolve); });
+  browser.page.emit("crash", browser.page);
+  for (let i = 0; i < 50 && !finish; i++) await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(await browser.detectBlockers(), null);
+  finish();
+  await closed;
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.deepEqual(states, ["ready"]);
+});
+
 test("a browser that dies is reported instead of leaving a frozen view", async () => {
   await open("/shop");
   const states = [];

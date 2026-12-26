@@ -282,7 +282,8 @@ motion is enforced globally and is a **release gate** — the end-state must be 
 
 ## 7. Error & recovery
 - **Command failed:** banner with the reason. Whatever the user typed is still there.
-- **Task failed:** red message in the chat; Try again on the strap, or run it again from History.
+- **Task failed:** red message in the chat; Try again on the strap, or run it again from History. If Claude declines
+  the task, it stops at once and the chat says so.
 - **Browser failed:** Restart browser in the browser pane.
 - **Damaged file:** say which list is affected, leave the file unchanged, offer to set it aside.
 - **Undo:** clearing the chat. Deleting a macro or login is confirmed first because it can't be undone.
@@ -356,8 +357,9 @@ production quality, not demo."*
   "The browser isn't running" card with **Restart browser** instead of freezing the live view, and the agent's next
   action opens a fresh browser. When other tabs are open,
   only the crashed tab closes and the banner says so. While an address opens in Blood Browser, the live view
-  keeps the last page, and Back and Forward skip the blank page it opens in between. Corrected this document
-  where it no longer matched the interface.
+  keeps the last page, and Back and Forward skip the blank page it opens in between. If Claude
+  declines a task, it stops at once and the chat says so. Corrected this document where it no longer matched the
+  interface.
 - **v3.0.1 (2026-12-26):** Review fixes. The approval sheet leaves the live page visible on short phones, offers
   Reconnect, and closes when the task is stopping. Scrolling moves the part of the page under the pointer. New
   messages don't move the chat while the user reads older ones. See details opens the run that just ended. A
