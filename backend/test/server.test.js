@@ -107,7 +107,6 @@ test("commands are acknowledged or rejected, and clients share one stream", asyn
 test("storage problems are reported and a failed save is rejected", async () => {
   const cookie = (await pair(auth.code)).headers.get("set-cookie").split(";")[0];
   const client = connect(cookie);
-  client.ws.on("open", () => {});
   await client.next((m) => m.type === "snapshot");
   await client.call("macros_list");
   assert.deepEqual((await client.next((m) => m.type === "macros_list")).macros, []);

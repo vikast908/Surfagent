@@ -7,7 +7,7 @@
 //
 // Hard rule: analytics must NEVER break the UX. Every call is wrapped in try/catch.
 
-export type TelemetryProps = Record<string, unknown>;
+type TelemetryProps = Record<string, unknown>;
 type Sink = (event: string, props?: TelemetryProps) => void;
 
 let sink: Sink | null = null;

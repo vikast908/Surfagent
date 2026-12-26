@@ -77,7 +77,6 @@ const config: Config = {
         desk: "fit-content(calc(100dvh - 13rem)) auto minmax(0, 1fr)",
       },
       gridTemplateColumns: { desk: "var(--chat-width) 0.5rem minmax(0, 1fr)" },
-      transitionTimingFunction: { settle: "cubic-bezier(0.2, 0.8, 0.2, 1)" },
       // Scrolling regions stay small enough to keep the composer on screen.
       // The approval sheet stays below the live page, unless that leaves it less than half the screen.
       maxHeight: { sheet: "max(100%, 50dvh)", panel: "40dvh", composer: "30dvh", palette: "50dvh" },

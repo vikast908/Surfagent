@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { BrowserManager, isSensitiveTarget } from "../browser.js";
+import { resolveEngine } from "../config.js";
 
 const PAGES = {
   "/login": `<title>Sign in</title><form action="/welcome"><label>Email <input name="email" type="email" required></label>
@@ -17,13 +18,17 @@ const PAGES = {
     <a href="/article">Read more</a><form method="post" action="/order"><input name="qty" value="1"><button id="go">Go</button></form>
     <form method="get" action="/article" role="search"><input name="q" id="q"><button>Search</button></form>`,
   "/values": `<h1>Profile</h1><input type="password" value="s3cret-pass"><input name="card" value="4111111111111111"><textarea>private note</textarea><button>Next page</button>`,
+  "/popup": `<title>opener</title><button onclick="window.open('/article')">Continue with Example</button>`,
+  "/busy": `<title>busy</title><script>for (let i = 0; i < 5; i++) fetch("/never");</script>`,
   "/cookies": `<div role="dialog">We use cookies <button onclick="this.parentNode.remove()">Reject all</button></div>
     <button onclick="document.title='continued'">Continue</button>`,
 };
 let server, base, browser;
 
+process.env.BLOOD_PRIVATE_NETWORKS = "on"; // the test pages are on this computer
 before(async () => {
   server = http.createServer((req, res) => {
+    if (req.url === "/never") return;
     res.setHeader("Content-Type", "text/html");
     res.end(PAGES[req.url.split("?")[0]] || "<h1>Welcome</h1>");
   });
@@ -36,6 +41,7 @@ before(async () => {
 after(async () => {
   browser.stopStreaming();
   await browser.close();
+  server.closeAllConnections();
   server.close();
 });
 let visits = 0;
@@ -162,4 +168,129 @@ test("closing the active tab moves to one that is still open", async () => {
   await popup.close();
   await new Promise((resolve) => setTimeout(resolve, 100));
   assert.equal(browser.page.isClosed(), false);
+});
+
+test("a pop-up window opens as a tab and leaves its opener usable", async () => {
+  await open("/popup");
+  await browser.execute({ type: "click", params: { text: "Continue with Example" } });
+  await browser.execute({ type: "wait", params: { ms: 300 } });
+  await browser.execute({ type: "switch_tab", params: { tab: "new" } });
+  assert.match(browser.getUrl(), /article/);
+  assert.ok((await browser.captureFrame()).tabs.length === 2);
+  await browser.execute({ type: "switch_tab", params: { tab: "close" } });
+  assert.equal(await browser.page.title(), "opener");
+});
+
+test("leaving a page that is still loading, and a failed address, both end on a real page", async () => {
+  await open("/busy");
+  await open("/shop");
+  assert.ok(await browser.page.locator("#buy").isVisible());
+  await assert.rejects(browser.execute({ type: "goto", params: { url: "http://nohost.invalid/" } }));
+  // Chromium puts up its own error page a moment after the failure.
+  await browser.execute({ type: "wait", params: { ms: 500 } });
+  assert.notEqual(browser.getUrl(), "about:blank");
+  if (browser.engine === "blood") assert.ok(await browser.page.locator("#buy").isVisible());
+});
+
+test("a crashed tab closes alone, and the other tab keeps what was typed", async () => {
+  await open("/newsletter");
+  const first = browser.page;
+  await first.locator("input").first().fill("half@done.example");
+  const states = [];
+  browser.onState = (state) => states.push(state);
+  browser.page = await browser.context.newPage();
+  await open("/shop");
+  const { revision } = browser;
+  const session = await browser.context.newCDPSession(browser.page);
+  session.send("Page.crash").catch(() => {});
+  for (let i = 0; i < 50 && !states.length; i++) await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.deepEqual(states, ["tab_crashed"]);
+  assert.equal(browser.page, first);
+  assert.notEqual(browser.revision, revision, "a plan for the crashed tab could still run");
+  assert.equal(browser.context.pages().length, 1);
+  assert.equal(await first.locator("input").first().inputValue(), "half@done.example");
+});
+
+test("a crash that takes every tab with it offers a restart", async () => {
+  await open("/shop");
+  const states = [];
+  browser.onState = (state) => states.push(state);
+  const pages = [browser.page, await browser.context.newPage()];
+  for (const page of pages) page.emit("crash", page);
+  for (let i = 0; i < 50 && !states.length; i++) await new Promise((resolve) => setTimeout(resolve, 100));
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.deepEqual(states, ["crashed"]);
+  assert.equal(browser.page, null);
+  await open("/shop");
+});
+
+test("opening addresses keeps the site's Back and Forward working and unsaved text on a jump within the page", async () => {
+  await open("/newsletter");
+  const list = browser.getUrl();
+  await browser.page.locator("input").first().fill("half@done.example");
+  await browser.execute({ type: "goto", params: { url: `${list}#more` } });
+  assert.equal(await browser.page.locator("input").first().inputValue(), "half@done.example");
+  await open("/shop");
+  const shop = browser.getUrl();
+  const move = async (step, url) => {
+    await browser.page.evaluate((n) => history.go(n), step);
+    for (let i = 0; i < 50 && browser.getUrl() !== url; i++) await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(browser.getUrl(), url);
+    await browser.page.waitForLoadState();
+  };
+  await move(-1, `${list}#more`);
+  await move(1, shop);
+  await move(-1, `${list}#more`);
+  await open("/shop");
+  assert.ok(await browser.page.locator("#buy").isVisible());
+});
+
+test("Blood Browser blocks local addresses unless that is turned on", { skip: resolveEngine() !== "blood" }, async () => {
+  process.env.BLOOD_PRIVATE_NETWORKS = "off";
+  const other = new BrowserManager({ sessionFile: path.join(path.dirname(browser.sessionFile), "other.json") });
+  try {
+    await other.launch();
+    await assert.rejects(other.execute({ type: "goto", params: { url: base } }), /BLOOD_PRIVATE_NETWORKS=on/);
+  } finally {
+    process.env.BLOOD_PRIVATE_NETWORKS = "on";
+    await other.close({ keepSession: false });
+  }
+});
+
+test("clearing sign-ins isn't undone by a save that was still running", async () => {
+  const { context } = browser;
+  const read = context.storageState;
+  let release;
+  context.storageState = () => new Promise((resolve) => { release = () => resolve({ cookies: [], origins: [] }); });
+  const saving = browser.saveSessionState();
+  await browser.restart({ clearSession: true });
+  context.storageState = read;
+  release();
+  await saving;
+  assert.equal(fs.existsSync(browser.sessionFile), false);
+});
+
+test("a crashed page is reported, and an agent at work gets a fresh browser", async () => {
+  await open("/shop");
+  const { revision } = browser;
+  const states = [];
+  browser.onState = (state) => states.push(state);
+  const session = await browser.context.newCDPSession(browser.page);
+  session.send("Page.crash").catch(() => {});
+  for (let i = 0; i < 50 && !states.includes("crashed"); i++) await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.deepEqual(states, ["crashed"]);
+  assert.notEqual(browser.revision, revision, "a plan for the crashed page could still run");
+  assert.equal(await browser.detectBlockers(), null);
+  assert.deepEqual(states, ["crashed", "ready"]);
+  await open("/shop");
+  assert.ok(await browser.page.locator("#buy").isVisible());
+});
+
+test("a browser that dies is reported instead of leaving a frozen view", async () => {
+  await open("/shop");
+  const states = [];
+  browser.onState = (state) => states.push(state);
+  await browser.browser.close();
+  assert.deepEqual(states, ["crashed"]);
+  assert.equal(browser.page, null);
 });

@@ -96,7 +96,7 @@ export class CredentialVault {
     this.credentials = next;
   }
 
-  upsert({ id, origin, label, fields }) {
+  upsert({ id, origin, fields }) {
     const normalized = normalizeOrigin(origin);
     if (!normalized) throw new Error("Enter a valid HTTPS site address.");
     const clean = Object.fromEntries(CREDENTIAL_FIELDS.filter((k) => fields[k]).map((k) => [k, fields[k]]));
@@ -108,7 +108,7 @@ export class CredentialVault {
     const entry = {
       id: existing?.id || crypto.randomUUID(),
       origin: normalized,
-      label: label || normalized,
+      label: normalized,
       fields: { ...(existing?.origin === normalized ? existing.fields : {}), ...clean },
       createdAt: existing?.createdAt || new Date().toISOString(),
       version: (existing?.version || 0) + 1,

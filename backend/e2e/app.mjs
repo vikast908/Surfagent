@@ -17,6 +17,7 @@ import { createServer } from "../server.js";
 import { ListStore } from "../store.js";
 import { CredentialVault } from "../vault.js";
 
+process.env.BLOOD_PRIVATE_NETWORKS = "on"; // the test site is on this computer
 const WS_PORT = 18080;
 const UI_PORT = 13000;
 const UI = `http://localhost:${UI_PORT}`;
@@ -563,6 +564,8 @@ test("replacing asks first, then runs only the new task", async () => {
   plan = [finish];
   await button("Replace task").click();
   await page.getByText("Everything is finished").waitFor();
+  // The run is saved when it ends, just after its answer appears.
+  await finished("second");
   assert.deepEqual(app.controller.runs.read().items.slice(-2).map((r) => [r.instruction, r.outcome]), [["first", "stopped"], ["second", "completed"]]);
 });
 
@@ -644,6 +647,17 @@ test("the app loads when browser storage is blocked", async () => {
   await page.getByRole("separator").focus();
   await page.keyboard.press("ArrowRight");
   assert.equal(await page.getByRole("separator").getAttribute("aria-valuenow"), "416");
+});
+
+test("a crashed tab is explained, and the other tab is shown", async () => {
+  const first = browser.page;
+  await first.goto(`${siteUrl}/shop`);
+  browser.page = await browser.context.newPage();
+  const session = await browser.context.newCDPSession(browser.page);
+  session.send("Page.crash").catch(() => {});
+  await page.getByText("A browser tab crashed and was closed.").waitFor();
+  assert.equal(browser.page, first);
+  assert.equal(await page.getByText("The browser isn't running").count(), 0);
 });
 
 test("restarting the browser reports progress and brings back a fresh view", async () => {

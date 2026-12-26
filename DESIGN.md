@@ -129,7 +129,7 @@ Values above are the light theme. The dark theme changes the same tokens in `fro
 ### Named Rules
 **The Whole Field Rule.** State fills the entire strap. It is never a dot, a stripe or a badge.
 
-**The Marigold Rule.** If it is yellow, the user has to do something. Nothing else is yellow except selected text.
+**The Marigold Rule.** If a field is yellow, the user has to do something. The only other yellow is selected text and, in the dark theme, warning text.
 
 ## Typography
 
@@ -145,13 +145,13 @@ Values above are the light theme. The dark theme changes the same tokens in `fro
 - **Note** (400, 13px): hints and timestamps. Nothing is smaller.
 
 ### Named Rules
-**The Wide Cut Rule.** The wide width is only for titles, the product name and the state on the strap.
+**The Wide Cut Rule.** The wide width is only for the large opening lines, the product name, the state on the strap and the approval sheet's heading. Panel and dialog titles use the normal width.
 
 ## Layout
 
 From 1024px: a task column (400px, resizable from 340 to 700px), an 8px divider, then the live page, the strap and the steps stacked on the right. The page keeps its own proportions and gives up height first. Below 1024px, Chat or Browser fills the screen, with the strap and then the switch at the bottom.
 
-Panels replace the conversation. The task box never leaves the screen.
+Panels replace the conversation, and the task box stays under them. On small screens it is hidden in the Browser view and while a sign-in is open.
 
 ## Elevation & Depth
 

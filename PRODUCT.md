@@ -1,7 +1,5 @@
 # Product
 
-<!-- impeccable:product-schema 1 -->
-
 ## Platform
 
 web
@@ -16,11 +14,11 @@ SurfAgent carries out a task described in plain words in a real browser. Success
 The agent works in a real browser that the user can see and take over at any moment, then hand back. It asks before steps that are hard to undo.
 
 ## Operating Context
-Runs on the user's own computer: a local agent server, a headless browser, and this web client, which shows the live page and carries the conversation. One paired browser at a time. Used on desktop and on phone-sized screens.
+Runs on the user's own computer: a local agent server, a browser without a window (Chromium, or optionally Blood Browser), and this web client, which shows the live page and carries the conversation. One paired browser at a time. Used on desktop and on phone-sized screens.
 
 ## Capabilities and Constraints
 - Start, pause, resume, stop and replace a task. Take control and hand back.
-- Approve, skip or personally do a step that is hard to undo. Sign in without the details reaching the AI model.
+- Approve, skip or personally do a step that is hard to undo. Sign in without the password reaching the AI model.
 - History of the last 30 runs, macros (saved tasks), saved logins, chat export, command palette, dark and light themes.
 - The server owns the run status. The client never shows a success the server has not confirmed.
 - Progress is a live list of steps. The number of remaining steps is never known and must not be implied.

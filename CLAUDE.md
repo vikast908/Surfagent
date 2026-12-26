@@ -41,17 +41,30 @@ controllable, explainable.
 
 Telemetry: instrument telemetry-worthy moments via `lib/telemetry.ts` (`track()` + the `T` event
 names). When code and the spec disagree, fix one or the other **in the same PR** — never let them
-drift. Keep §10 (backlog) and §11 (changelog) current.
+drift. Keep §10 (known limits and engineering rules) and §11 (changelog) current.
 
 Design lineage: `design.txt` ("Calm Intelligence v2") is the philosophical source; `docs/UX_SPEC.md`
-is its operational form.
+is its operational form. `DESIGN.md` describes the look (color, type, components) and `PRODUCT.md` the audience,
+scope and terms.
+
+## Browser
+The agent drives a browser through Playwright. `BROWSER_ENGINE` = `chromium` (default) | `blood`. Each keeps its own
+sign-in file. Blood Browser is optional because it is new and has had no security audit.
+`backend/blood.js` starts it on a free local port with a random token, and on Windows inside the WSL distribution
+`surfagent-browser`. `backend/install-blood.js` (`npm run install:blood`) installs it: change the version and all
+SHA-256 values together. It needs Playwright 1.66.1 or later, because `window.open` hangs with older versions. Open
+addresses through `BrowserManager._goto`, which works around a Blood Browser bug. Blood Browser blocks local addresses unless
+`BLOOD_PRIVATE_NETWORKS=on`, which the tests set. After a change to `browser.js`, run
+`backend/test/browser.test.js` and `backend/e2e/app.mjs` with both engines. The end-to-end tests always use
+Chromium as the *user's* browser.
 
 ## Backend / LLM providers
-`LLM_PROVIDER` = `anthropic` | `openai` | `deepseek`. DeepSeek is OpenAI-compatible (custom
-`baseURL`, default `deepseek-chat`) and **text-only**, so visual grounding is auto-off for it.
+`LLM_PROVIDER` = `anthropic` | `openai` | `deepseek`. Current Claude models reject a forced `tool_choice`, so the
+Anthropic call uses `auto` and the prompt asks for the tool. DeepSeek is OpenAI-compatible (custom
+`baseURL`, default `deepseek-chat`) and **text-only**, so visual grounding is off for it unless `LLM_VISION` is set.
 `backend/runs.js` owns the active run: its status, open request (`confirm` or `login`) and events. The
-server sends `snapshot`, `run_status` and `run_event`, and answers every command with `ack` or
-`rejected`. Commands are validated in `backend/protocol.js`; the matching client types are in
+server sends `snapshot`, `run_status`, `run_event`, `browser_state`, `screenshot` and the history, macro and
+login lists. It answers a command that has a `requestId` with `ack` or `rejected`, and `ping` with `pong`. Commands are validated in `backend/protocol.js`; the matching client types are in
 `frontend/src/lib/protocol.ts`, so change both together. Runs persist to `~/.surfagent/runs.json`.
 Run `npm test` from the root before opening a PR. Page state includes a `txt` field
 (readable article prose) — keep it populated so text-only models can read content pages. Secrets

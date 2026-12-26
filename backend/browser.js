@@ -2,7 +2,8 @@ import crypto from "crypto";
 import fs from "fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { chromium } from "playwright";
-import { SESSION_FILE } from "./config.js";
+import { launchBlood } from "./blood.js";
+import { BLOOD_SESSION_FILE, CHROMIUM_SESSION_FILE, resolveEngine } from "./config.js";
 import { quarantine, writeFileAtomic } from "./store.js";
 import { normalizeOrigin } from "./vault.js";
 
@@ -30,9 +31,10 @@ const SENSITIVE_PATH = /\/(delete|remove|purchase|unsubscribe|deactivate|cancel)
 const SECRET_FIELDS = 'input[type="password"], input[autocomplete*="password"], input[autocomplete="one-time-code"], input[autocomplete^="cc-"], [data-surfagent-secret]';
 const ACTION_TIMEOUT_MS = 60000;
 const FRAME_INTERVAL_MS = 500;
+const EMPTY_PAGE = "about:blank";
 const VIEWPORT = { width: 1366, height: 800 };
 
-export function toHttpUrl(value) {
+function toHttpUrl(value) {
   const text = String(value || "").trim();
   const url = new URL(/^https?:\/\//i.test(text) ? text : `https://${text}`);
   return url.href;
@@ -46,20 +48,39 @@ export function isSensitiveTarget(target) {
   return target.submits && target.method === "post" && !target.hasPassword && !ROUTINE_SUBMIT.test(target.label);
 }
 
+async function launchChromium() {
+  // Headless by default: the live view streams into the SurfAgent UI. Set
+  // HEADLESS=false to open the real window for debugging.
+  const headless = process.env.HEADLESS !== "false";
+  const args = ["--no-sandbox", "--disable-setuid-sandbox", "--disable-blink-features=AutomationControlled"];
+  if (!headless) args.push("--start-maximized");
+  const browser = await chromium.launch({
+    headless, args,
+    // The server saves the session first and then closes the browser itself.
+    handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false,
+  });
+  const userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+  return { browser, options: { viewport: headless ? VIEWPORT : null, userAgent } };
+}
+
 export class BrowserManager {
-  constructor({ sessionFile = SESSION_FILE, onState = () => {} } = {}) {
+  // Each engine keeps its own session file, so neither reads or overwrites the other's sign-ins.
+  constructor({ engine = resolveEngine(), sessionFile = engine === "blood" ? BLOOD_SESSION_FILE : CHROMIUM_SESSION_FILE, onState = () => {} } = {}) {
+    this.engine = engine;
     this.sessionFile = sessionFile;
     this.onState = onState;
     this.browser = null;
     this.context = null;
     this.page = null;
     this.generation = 0;
-    this.revision = 0;          // bumped whenever a person changes the page
+    this.revision = 0;          // bumped when a person or a crash changes the page
     this.navigationHistory = [];
     this.maxHistoryLen = 10;
     this._queue = Promise.resolve();
     this._signal = undefined;
     this._titles = new WeakMap();
+    this._crashed = new WeakSet();
+    this._detoured = new WeakMap(); // pages with an empty page in their history, and their last address, see _open
     this._secrets = new Set();
     this._login = null;
     this._onFrame = null;
@@ -70,22 +91,10 @@ export class BrowserManager {
 
   async launch() {
     if (this.browser) return;
-    // Headless by default: the live view streams into the SurfAgent UI. Set
-    // HEADLESS=false to open the real window for debugging.
-    const headless = process.env.HEADLESS !== "false";
-    const args = ["--no-sandbox", "--disable-setuid-sandbox", "--disable-blink-features=AutomationControlled"];
-    if (!headless) args.push("--start-maximized");
-
-    const browser = await chromium.launch({
-      headless, args,
-      // The server saves the session first and then closes the browser itself.
-      handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false,
-    });
+    const { browser, options } = this.engine === "blood"
+      ? { browser: await launchBlood(), options: { viewport: VIEWPORT } }
+      : await launchChromium();
     try {
-      const options = {
-        viewport: headless ? VIEWPORT : null,
-        userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-      };
       this.context = await this._newContext(browser, options);
       await this.context.addInitScript(() => {
         Object.defineProperty(navigator, "webdriver", { get: () => false });
@@ -104,6 +113,7 @@ export class BrowserManager {
     this.generation++;
     browser.on("disconnected", () => {
       if (this.browser !== browser) return;
+      this.revision++;
       this._forget();
       this.onState("crashed");
     });
@@ -132,9 +142,12 @@ export class BrowserManager {
   }
 
   async saveSessionState() {
-    if (!this.context) return;
+    const { context } = this;
+    if (!context) return;
     try {
-      writeFileAtomic(this.sessionFile, JSON.stringify(await this.context.storageState()));
+      const state = JSON.stringify(await context.storageState());
+      // A slow save must not overwrite what a later browser saved or the user cleared.
+      if (this.context === context) writeFileAtomic(this.sessionFile, state);
     } catch (err) {
       console.warn("[Browser] Failed to save session state:", err.message);
     }
@@ -162,13 +175,54 @@ export class BrowserManager {
     const refreshTitle = () => page.title().then((title) => this._titles.set(page, title)).catch(() => {});
     page.on("domcontentloaded", refreshTitle);
     page.on("load", refreshTitle);
+    page.on("crash", () => this._pageCrashed(page));
+    page.on("framenavigated", (frame) => {
+      if (frame !== page.mainFrame() || !this._detoured.has(page)) return;
+      if (frame.url() !== EMPTY_PAGE) this._detoured.set(page, frame.url());
+      else if (!this._detour) this._skipEmptyPage(page).catch(() => {});
+    });
     page.on("close", async () => {
       if (page !== this.page || !this.context) return;
-      const open = this.context.pages().filter((p) => !p.isClosed());
+      const open = this._usablePages();
       try {
         this.page = open.at(-1) || (await this.context.newPage());
       } catch { /* the whole browser is closing */ }
     });
+  }
+
+  _usablePages() {
+    return this.context?.pages().filter((p) => !p.isClosed() && !this._crashed.has(p)) ?? [];
+  }
+
+  // A site's Back and Forward buttons skip the empty page that _open left in the history.
+  async _skipEmptyPage(page) {
+    const cameFrom = this._detoured.get(page);
+    const session = await this.context.newCDPSession(page);
+    const { currentIndex, entries } = await session.send("Page.getNavigationHistory");
+    await session.detach();
+    const isForward = entries[currentIndex - 1]?.url === cameFrom && entries[currentIndex + 1]?.url !== cameFrom;
+    await (isForward ? page.goForward({ timeout: 5000 }) : page.goBack({ timeout: 5000 }));
+  }
+
+  // A crashed page can't be used again. Other tabs stay open. Without any, the browser is
+  // closed: the app offers a restart, and an agent at work opens a fresh one by itself.
+  async _pageCrashed(page) {
+    this._crashed.add(page);
+    if (page === this.page) this.revision++; // a plan made for this page must not run on another
+    const others = this._usablePages();
+    if (others.length > 0) {
+      if (page === this.page) this.page = others.at(-1);
+      await Promise.race([page.close().catch(() => {}), sleep(2000)]);
+      // One crash can take several tabs with it. The last one reports it.
+      if (this._usablePages().length > 0) this.onState("tab_crashed");
+      return;
+    }
+    if (page !== this.page) return;
+    // Saving can stall on a dead page, so it gets two seconds.
+    await Promise.race([this.saveSessionState(), sleep(2000)]);
+    if (page !== this.page) return;
+    await this.close({ keepSession: false }).catch(() => {});
+    this.onState("crashed");
   }
 
   async _activate(page) {
@@ -177,7 +231,7 @@ export class BrowserManager {
   }
 
   async _switchTab({ tab, index }) {
-    const pages = this.context.pages();
+    const pages = this._usablePages();
     if (tab === "close") {
       if (pages.length <= 1) return "Cannot close the only tab";
       const closing = this.page;
@@ -193,6 +247,37 @@ export class BrowserManager {
 
   getUrl() {
     return this.page?.url() || "about:blank";
+  }
+
+  async _goto(address) {
+    try {
+      return await this._open(address);
+    } catch (err) {
+      if (this.engine !== "blood" || !err.message.includes("ERR_BLOCKED_BY_CLIENT")) throw err;
+      throw new Error("Blood Browser blocked this address. If it's on this computer or your local network, set BLOOD_PRIVATE_NETWORKS=on in backend/.env and start SurfAgent again.");
+    }
+  }
+
+  // Blood Browser can scramble or stall a page that is opened while the last one is
+  // still loading. Passing through an empty page ends the old one first. (Replacing the
+  // empty page with location.replace would lose the site's strict cookies.)
+  async _open(address) {
+    const page = this.page;
+    const options = { waitUntil: "domcontentloaded", timeout: 15000 };
+    const [current, target] = [page.url(), address].map((url) => url.split("#")[0]);
+    const isJump = current === target && address.includes("#");
+    if (this.engine !== "blood" || current === EMPTY_PAGE || isJump) return page.goto(address, options);
+    this._detour = true; // the live view keeps the last page instead of flashing an empty one
+    try {
+      await page.goto(EMPTY_PAGE, options);
+      this._detoured.set(page, current);
+      return await page.goto(address, options);
+    } catch (err) {
+      if (page.url() === EMPTY_PAGE) await page.goBack({ ...options, timeout: 5000 }).catch(() => {});
+      throw err;
+    } finally {
+      this._detour = false;
+    }
   }
 
   // ─── Frames ────────────────────────────────────────────────────────
@@ -225,12 +310,12 @@ export class BrowserManager {
   async captureFrame() {
     const page = this.page;
     const generation = this.generation;
-    if (!page) return null;
+    if (!page || this._detour) return null;
     try {
       const elements = await page.evaluate(visibleTargets);
       const buffer = await page.screenshot({ type: "jpeg", quality: 70, scale: "css" });
-      if (page !== this.page || generation !== this.generation) return null;
-      const pages = this.context.pages();
+      if (page !== this.page || generation !== this.generation || this._detour) return null;
+      const pages = this._usablePages();
       return {
         image: buffer.toString("base64"),
         url: page.url(),
@@ -287,7 +372,7 @@ export class BrowserManager {
       if (!this.page) await this.launch();
       this.revision++;
       switch (input.action) {
-        case "navigate": return this.page.goto(toHttpUrl(input.url), { waitUntil: "domcontentloaded", timeout: 15000 });
+        case "navigate": return this._goto(toHttpUrl(input.url));
         case "click": return this.page.mouse.click(input.x, input.y);
         case "scroll":
           // The part of the page under the pointer is the part that scrolls.
@@ -305,7 +390,12 @@ export class BrowserManager {
   // Returns null for a clear page, a blocker, or { type: "check_failed" } when the
   // page could not be inspected. A failed check is never reported as clear.
   async detectBlockers() {
-    if (!this.page) return { type: "check_failed", signal: "The browser is not open" };
+    try {
+      // The agent looks at the page before it acts, so this is where a crashed browser comes back.
+      if (!this.page) await this.exclusive(async () => { if (!this.page) await this.launch(); });
+    } catch (err) {
+      return { type: "check_failed", signal: err.message };
+    }
     const url = this.getUrl().toLowerCase();
     if (url.includes("/sorry/") || /[?&]captcha/.test(url) || url.includes("/challenge/")) {
       return { type: "captcha", signal: "The address is a verification page", needsTakeover: true };
@@ -471,7 +561,7 @@ export class BrowserManager {
     switch (type) {
       case "goto": {
         const url = toHttpUrl(params.url);
-        await this.page.goto(url, { waitUntil: "domcontentloaded", timeout: 15000 });
+        await this._goto(url);
         this.trackNavigation();
         if (this.checkRedirectLoop()) {
           throw new Error("Redirect loop detected — the page keeps bouncing between URLs");
