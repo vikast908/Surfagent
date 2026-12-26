@@ -302,35 +302,38 @@ SurfAgent/
 │   ├── src/context/
 │   │   └── AgentContext.tsx Global state management & WebSocket logic
 │   ├── src/components/
-│   │   ├── ChatPanel.tsx  Chat, steps, credentials, examples, copy, export
-│   │   ├── BrowserView.tsx Interactive browser with click/scroll/type
+│   │   ├── ChatPanel.tsx  Tasks, answers, examples, task box, copy, export
+│   │   ├── BrowserView.tsx Live page with click/scroll/type
+│   │   ├── RunStrap.tsx   Who has control, the current step, run controls
+│   │   ├── StepFeed.tsx   Steps and the reasons for them
+│   │   ├── dialogs.tsx    Approval sheet and confirmations
+│   │   ├── panels.tsx     History, macros, settings
 │   │   └── CommandPalette.tsx ⌘/Ctrl+K command palette
 │   ├── src/hooks/
 │   │   ├── useWebSocket.ts Auto-reconnecting WebSocket with heartbeat
 │   │   ├── useDialog.ts  Modal focus, Escape and restore
 │   │   └── useOnlineStatus.ts Network reachability
 │   ├── src/lib/
+│   │   ├── plainSteps.ts  Step wording for people
 │   │   └── telemetry.ts   Pluggable interaction telemetry
-│   └── tailwind.config.ts Calm Intelligence design system
+│   └── tailwind.config.ts Design tokens as Tailwind classes
 ```
 
 ---
 
 ## Design System
 
-**Calm Intelligence v2** — designed for AI agent interfaces. The full microinteraction, motion, state-machine, and accessibility spec lives in [`docs/UX_SPEC.md`](docs/UX_SPEC.md).
+The look is built around one strap under the live page. Its color says who has control. [`DESIGN.md`](DESIGN.md) covers colors, type and components, and [`docs/UX_SPEC.md`](docs/UX_SPEC.md) covers behavior, motion, states and accessibility.
 
-| Token | Value | Usage |
-|-------|-------|-------|
-| `bg` | `#0B0F14` | Primary background |
-| `surface` | `#111827` | Panels, cards |
-| `elevated` | `#1F2937` | Inputs, hover states |
-| `accent` | `#4F46E5` | Primary actions, focus |
-| `success` | `#22C55E` | Completed, connected |
-| `warning` | `#F59E0B` | Paused, Take Control |
-| `error` | `#EF4444` | Failed, Stop |
+| Strap | Value | Meaning |
+|-------|-------|---------|
+| Green | `#0B5440` | The agent is working |
+| Blue | `#1C4ABA` | You have control |
+| Yellow | `#FFC42E` | It needs an answer from you |
+| Pale green | `#C4E9D6` | Done |
+| Red | `#A01A1A` | Failed or disconnected |
 
-Typography: **Inter** for UI, **JetBrains Mono** for logs/code. Animations: 150-200ms, functional only.
+The font is **Archivo**, bundled with the app. The theme follows your system, or pick one in Settings. Animations take 150-320ms and each one has a purpose.
 
 ---
 

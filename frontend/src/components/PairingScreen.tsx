@@ -19,10 +19,10 @@ export default function PairingScreen({ onPair, error }: { onPair: (code: string
   };
 
   return (
-    <main id="main-content" className="min-h-dvh flex items-center justify-center p-4 bg-bg">
-      <form onSubmit={submit} className="w-full max-w-md bg-bg-surface border border-border-strong rounded-card p-6 space-y-4">
-        <h1 className="text-lg font-semibold text-text-primary">Connect this browser</h1>
-        <p className="text-sm text-text-secondary">
+    <main id="main-content" className="min-h-dvh flex flex-col justify-center p-4 sm:p-10 bg-accent">
+      <form onSubmit={submit} className="w-full max-w-lg mx-auto bg-bg-surface rounded-card p-6 sm:p-8 space-y-5">
+        <h1 className="text-2xl font-bold font-wide text-text-primary">Connect this browser</h1>
+        <p className="text-base text-text-secondary">
           SurfAgent accepts one browser at a time. Open the newest link printed in the terminal where SurfAgent is running, or paste it here.
           Connecting here disconnects any other browser.
         </p>

@@ -1,8 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { Theme } from "@/context/AgentContext";
+import { plainStep } from "@/lib/plainSteps";
 import { MAX_TASK_LENGTH, hostOf } from "@/lib/protocol";
 import type { ListStatus, Macro, RunRecord, SavedLogin } from "@/lib/protocol";
 import { Button, Field, FormError, IconButton, Spinner, inputClass } from "@/components/ui";
@@ -12,9 +13,9 @@ type Confirm = (options: { title: string; body?: string; confirmLabel: string; d
 
 function Panel({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
   return (
-    <section aria-label={title} className="flex-shrink-0 max-h-panel overflow-y-auto px-4 py-3 border-b border-border-subtle space-y-3 animate-slide-in">
-      <div className="flex items-center justify-between min-h-control">
-        <h2 className="text-sm font-semibold text-text-primary">{title}</h2>
+    <section aria-label={title} className="px-4 pt-2 pb-8 space-y-4 animate-slide-in">
+      <div className="flex items-center justify-between gap-2 min-h-control">
+        <h2 className="text-xl font-bold text-text-primary">{title}</h2>
         {action}
       </div>
       {children}
@@ -27,20 +28,20 @@ function StoredList({ status, empty, name, isConnected, count, onReset, children
   status: ListStatus; empty: string; name: string; isConnected: boolean; count: number; onReset: () => void; children: ReactNode;
 }) {
   if (status === "loading") {
-    return <p className="flex items-center gap-2 text-xs text-text-muted">{isConnected ? <><Spinner /> Loading…</> : `Connect to the agent server to see ${name}.`}</p>;
+    return <p className="flex items-center gap-2 text-sm text-text-muted">{isConnected ? <><Spinner /> Loading…</> : `Connect to the agent server to see ${name}.`}</p>;
   }
   if (status === "failed") {
     return (
-      <div role="alert" className="space-y-2 text-xs text-error">
+      <div role="alert" className="space-y-3 text-sm text-error">
         <p>Your {name} couldn&apos;t be read. The file hasn&apos;t been changed.</p>
         <Button onClick={onReset} disabled={!isConnected}>Set the file aside and start fresh</Button>
       </div>
     );
   }
-  return count === 0 ? <p className="text-xs text-text-muted">{empty}</p> : <ul className="space-y-2">{children}</ul>;
+  return count === 0 ? <p className="text-sm text-text-muted">{empty}</p> : <ul className="divide-y divide-border-subtle border-y border-border-subtle">{children}</ul>;
 }
 
-const rowClass = "flex items-center gap-1 pl-3 pr-1 py-1 bg-bg-surface rounded-btn border border-border-subtle";
+const rowClass = "flex items-center gap-1 py-2";
 
 // Runs a request from a form and keeps what was typed until the server confirms it.
 function useSubmit() {
@@ -60,7 +61,18 @@ function useSubmit() {
   return { busy, error, submit };
 }
 
-export function useRemove(request: Request, notify: (message: string) => void) {
+// Focus goes to the button that opens a form when the form closes.
+function useReturnFocus(isOpen: boolean) {
+  const ref = useRef<HTMLButtonElement>(null);
+  const wasOpen = useRef(isOpen);
+  useEffect(() => {
+    if (wasOpen.current && !isOpen) ref.current?.focus();
+    wasOpen.current = isOpen;
+  }, [isOpen]);
+  return ref;
+}
+
+function useRemove(request: Request, notify: (message: string) => void) {
   return (type: string, payload?: Record<string, unknown>) => { request(type, payload).catch((err: Error) => notify(err.message)); };
 }
 
@@ -97,36 +109,37 @@ export function SettingsPanel({ logins, isConnected, request, notify, confirm, s
   soundEnabled: boolean; onSoundChange: (on: boolean) => void; theme: Theme; onThemeChange: (theme: Theme) => void; onClearSession: () => void;
 }) {
   const [form, setForm] = useState<{ editing: SavedLogin | null } | null>(null);
+  const addRef = useReturnFocus(Boolean(form));
   const remove = useRemove(request, notify);
   return (
     <>
       <Panel title="Settings">
-        <label className="flex items-center justify-between min-h-control text-xs text-text-secondary">
-          Sounds <input type="checkbox" checked={soundEnabled} onChange={(e) => onSoundChange(e.target.checked)} className="w-4 h-4 accent-accent" />
+        <label className="flex items-center justify-between min-h-control text-sm text-text-primary">
+          Sounds <input type="checkbox" checked={soundEnabled} onChange={(e) => onSoundChange(e.target.checked)} className="w-5 h-5 accent-accent" />
         </label>
-        <div className="flex items-center justify-between text-xs text-text-secondary">
+        <div className="flex items-center justify-between gap-2 text-sm text-text-primary">
           <span id="theme-label">Theme</span>
-          <div role="group" aria-labelledby="theme-label" className="flex gap-1">
-            {(["dark", "light"] as const).map((value) => (
-              <Button key={value} tone={theme === value ? "primary" : "neutral"} aria-pressed={theme === value} onClick={() => onThemeChange(value)}>
-                {value === "dark" ? "Dark" : "Light"}
+          <div role="group" aria-labelledby="theme-label" className="flex p-0.5 rounded-btn bg-bg-elevated">
+            {(["auto", "light", "dark"] as const).map((value) => (
+              <Button key={value} tone={theme === value ? "primary" : "quiet"} aria-pressed={theme === value} onClick={() => onThemeChange(value)}>
+                {{ auto: "Auto", light: "Light", dark: "Dark" }[value]}
               </Button>
             ))}
           </div>
         </div>
-        <div className="flex items-center justify-between text-xs text-text-secondary">
+        <div className="flex items-center justify-between gap-2 text-sm text-text-primary">
           <span>Site cookies and sign-ins</span>
           <Button disabled={!isConnected} onClick={onClearSession}>Clear</Button>
         </div>
       </Panel>
-      <Panel title="Saved logins" action={!form && logins.status === "ready" && <Button disabled={!isConnected} onClick={() => setForm({ editing: null })}>Add login</Button>}>
+      <Panel title="Saved logins" action={!form && logins.status === "ready" && <Button ref={addRef} disabled={!isConnected} onClick={() => setForm({ editing: null })}>Add login</Button>}>
         {form && <LoginForm key={form.editing?.id ?? "new"} editing={form.editing} request={request} onClose={() => setForm(null)} />}
         <StoredList status={logins.status} count={logins.items.length} name="saved logins" isConnected={isConnected} onReset={() => remove("vault_reset")}
           empty="No saved logins. Add one here, or save one when a site asks you to sign in.">
           {logins.items.map((login) => (
             <li key={login.id} className={rowClass}>
-              <div className="flex-1 min-w-0 text-xs">
-                <p className="font-medium text-text-primary truncate">{hostOf(login.origin)}</p>
+              <div className="flex-1 min-w-0 text-sm">
+                <p className="font-semibold text-text-primary truncate">{hostOf(login.origin)}</p>
                 <p className="text-text-muted truncate">{login.username || "No username"}</p>
               </div>
               <IconButton icon="edit" label={`Edit login for ${hostOf(login.origin)}`} disabled={!isConnected} onClick={() => setForm({ editing: login })} />
@@ -154,7 +167,7 @@ function MacroForm({ request, onClose }: { request: Request; onClose: () => void
     }}>
       <Field id="macro-title" label="Name" maxLength={100} value={title} onChange={(e) => setTitle(e.target.value)} autoFocus />
       <div>
-        <label htmlFor="macro-prompt" className="block text-xs font-medium text-text-secondary mb-1">Task</label>
+        <label htmlFor="macro-prompt" className="block text-sm font-medium text-text-primary mb-1">Task</label>
         <textarea id="macro-prompt" rows={3} value={prompt} onChange={(e) => setPrompt(e.target.value)} aria-invalid={over > 0} className={inputClass} />
       </div>
       <FormError>{over > 0 ? `Shorten the task by ${over} characters.` : error}</FormError>
@@ -170,16 +183,17 @@ export function MacrosPanel({ macros, isConnected, request, notify, confirm, onR
   macros: { status: ListStatus; items: Macro[] }; isConnected: boolean; request: Request; notify: (message: string) => void; confirm: Confirm; onRun: (task: string) => void;
 }) {
   const [adding, setAdding] = useState(false);
+  const addRef = useReturnFocus(adding);
   const remove = useRemove(request, notify);
   return (
-    <Panel title="Macros" action={!adding && macros.status === "ready" && <Button disabled={!isConnected} onClick={() => setAdding(true)}>Add macro</Button>}>
+    <Panel title="Macros" action={!adding && macros.status === "ready" && <Button ref={addRef} disabled={!isConnected} onClick={() => setAdding(true)}>Add macro</Button>}>
       {adding && <MacroForm request={request} onClose={() => setAdding(false)} />}
       <StoredList status={macros.status} count={macros.items.length} name="macros" isConnected={isConnected} onReset={() => remove("macros_reset")}
         empty="No macros yet. Save a task you repeat often, then run it in one click.">
         {macros.items.map((macro) => (
           <li key={macro.id} className={rowClass}>
-            <div className="flex-1 min-w-0 text-xs">
-              <p className="font-medium text-text-primary truncate">{macro.title}</p>
+            <div className="flex-1 min-w-0 text-sm">
+              <p className="font-semibold text-text-primary truncate">{macro.title}</p>
               <p className="text-text-muted truncate">{macro.prompt}</p>
             </div>
             <IconButton icon="play" label={`Run ${macro.title}`} disabled={!isConnected} onClick={() => onRun(macro.prompt)} />
@@ -204,6 +218,8 @@ const OUTCOME: Record<string, { label: string; tone: string }> = {
   error: { label: "Failed", tone: "text-error" },
 };
 
+const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+
 export function HistoryPanel({ history, isConnected, request, notify, onRun }: {
   history: { status: ListStatus; items: RunRecord[] }; isConnected: boolean; request: Request; notify: (message: string) => void; onRun: (task: string) => void;
 }) {
@@ -213,16 +229,17 @@ export function HistoryPanel({ history, isConnected, request, notify, onRun }: {
       <StoredList status={history.status} count={history.items.length} name="history" isConnected={isConnected} onReset={() => remove("run_history_reset")}
         empty="No runs yet. Finished tasks show up here so you can run them again.">
         {[...history.items].reverse().map((run) => {
+          const count = run.steps?.length ?? 0;
           const outcome = OUTCOME[run.outcome ?? ""] ?? { label: "Unknown", tone: "text-text-muted" };
           return (
             <li key={run.id} className={rowClass}>
-              <details className="flex-1 min-w-0 text-xs">
-                <summary className="cursor-pointer min-h-control flex flex-col justify-center">
-                  <span className="font-medium text-text-primary truncate">{run.instruction}</span>
-                  <span className="text-text-muted"><span className={outcome.tone}>{outcome.label}</span> · {new Date(run.startedAt).toLocaleString()} · {run.steps?.length ?? 0} steps</span>
+              <details className="group flex-1 min-w-0 text-sm">
+                <summary className="cursor-pointer min-h-touch flex flex-col justify-center rounded-btn">
+                  <span className="font-semibold text-text-primary truncate group-open:whitespace-normal break-words">{run.instruction}</span>
+                  <span className="text-xs text-text-muted"><span className={`font-semibold ${outcome.tone}`}>{outcome.label}</span> · {when(run.startedAt)} · {count === 1 ? "1 step" : `${count} steps`}</span>
                 </summary>
                 <ul className="py-2 space-y-1 text-text-secondary">
-                  {(run.steps ?? []).map((step, index) => <li key={index} className="break-words">{step.status === "done" ? "" : `${step.status}: `}{step.detail}</li>)}
+                  {(run.steps ?? []).map((step, index) => <li key={index} className="break-words" title={step.detail}>{step.status === "failed" ? "Failed: " : ""}{plainStep(step.detail)}</li>)}
                 </ul>
               </details>
               <IconButton icon="play" label={`Run again: ${run.instruction}`} disabled={!isConnected} onClick={() => onRun(run.instruction)} />

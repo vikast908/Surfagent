@@ -289,12 +289,109 @@ test("approval: focus starts on Skip, Tab stays inside, and nothing happens befo
   assert.equal(await browser.page.title(), "BOUGHT");
 });
 
+test("approval on a phone: the page stays in view and every answer is on screen", async () => {
+  await page.context().close();
+  await open({ viewport: { width: 390, height: 640 }, hasTouch: true });
+  plan = [act("goto", { url: `${siteUrl}/shop` }), act("click", { selector: "#buy" }), finish];
+  await send("buy it");
+  await page.getByRole("alertdialog").waitFor();
+  await page.waitForTimeout(400);
+  const sheet = await page.getByRole("alertdialog").boundingBox();
+  const live = await page.getByTestId("browser-surface").boundingBox();
+  assert.equal(sheet.width, 390);
+  assert.ok(live.height > 100 && live.y + live.height <= sheet.y, "the sheet covers the page");
+  for (const name of ["Skip it", "I'll do it", "Approve"]) {
+    const box = await button(name).boundingBox();
+    assert.ok(box.y >= 0 && box.y + box.height <= 640, name);
+  }
+  await button("Skip it").click();
+  assert.equal((await finished("buy it")).status, "completed");
+  assert.equal(await browser.page.title(), "Shop");
+});
+
+test("a task can be stopped from the chat on a phone", async () => {
+  await page.context().close();
+  await open({ viewport: { width: 320, height: 568 }, hasTouch: true });
+  plan = [hang];
+  await send("first");
+  await button("Chat").click();
+  const before = await button("Stop").boundingBox();
+  await button("Take control").click();
+  await button("Hand back").waitFor();
+  assert.equal((await button("Stop").boundingBox()).x, before.x, "Stop moved when control changed");
+  await button("Stop").click();
+  await page.getByText("Task stopped.").waitFor({ state: "attached" });
+});
+
+test("manual control on a phone: the page is shown, a finger scrolls it, and a drag isn't a click", async () => {
+  await page.context().close();
+  await open({ viewport: { width: 390, height: 844 }, hasTouch: true });
+  await browser.page.goto(`${siteUrl}/shop`);
+  await browser.page.evaluate(() => { document.body.style.height = "4000px"; });
+  await button("Take control").click();
+  const surface = page.getByTestId("browser-surface");
+  await surface.waitFor();
+  await page.getByAltText(/Live view of .*shop/).waitFor();
+  await page.waitForTimeout(300);
+  const box = await surface.boundingBox();
+  assert.ok(box.height > 450, `the page is only ${box.height}px high`);
+  const client = await page.context().newCDPSession(page);
+  const touch = (type, y) => client.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x: 60, y }] });
+  await touch("touchStart", 500);
+  for (let y = 480; y >= 200; y -= 20) await touch("touchMove", y);
+  await touch("touchEnd");
+  await page.waitForTimeout(500);
+  await browser.settled();
+  assert.ok(await browser.page.evaluate(() => scrollY) > 200);
+  assert.equal(await browser.page.title(), "Shop");
+  await button("Done").click();
+  await button("Take control").waitFor();
+});
+
+test("a finished task on a phone leads to its answer, and an unfinished one can be tried again", async () => {
+  await page.context().close();
+  await open({ viewport: { width: 390, height: 844 }, hasTouch: true });
+  // Enough earlier text to push the answer off the screen.
+  const facts = Array.from({ length: 30 }, (_, i) => `Fact ${i}`).join("\n");
+  plan = [act("extract_data", { key: "a", data: facts }), act("extract_data", { key: "b", data: facts }), finish];
+  await send("one");
+  for (const visit of ["first", "second"]) {
+    await button("See answer").click();
+    await page.waitForTimeout(300);
+    const answer = await page.getByText("Everything is finished").boundingBox();
+    const input = await page.getByLabel("Task", { exact: true }).boundingBox();
+    assert.ok(answer.y > 56 && answer.y + answer.height < input.y, `${visit} visit: the answer is at ${answer.y}`);
+    await page.getByText("Fact 0").first().scrollIntoViewIfNeeded();
+    await button("Browser").click();
+  }
+  await button("See answer").click();
+  await button("See answer").waitFor({ state: "detached" });
+  plan = [act("done", { summary: "Half of it", outcome: "incomplete" })];
+  await send("two");
+  await button("See details").waitFor();
+  plan = [finish];
+  await button("Try again").click();
+  await button("See answer").waitFor();
+  assert.equal(app.controller.run.instruction, "two");
+});
+
+test("closing a panel or a form keeps keyboard focus", async () => {
+  await button("Macros").click();
+  await button("Add macro").click();
+  await button("Cancel").click();
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), "Add macro");
+  await button("Back to chat").click();
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), "Macros");
+});
+
 test("sign-in on a phone is visible, validates, and leaves no password behind", async () => {
   await page.context().close();
   await open({ viewport: { width: 390, height: 640 }, hasTouch: true });
   plan = [act("goto", { url: `${siteUrl}/login` }), finish];
   await send("sign in");
   await page.getByRole("heading", { name: /Sign in to localhost/ }).waitFor();
+  await page.waitForFunction(() => document.activeElement === document.querySelector('[autocomplete="username"]'));
+  assert.equal(await page.getByLabel("Task", { exact: true }).isDisabled(), true);
   await button("Sign in").click();
   await page.getByText("Password is required.").waitFor();
   await page.getByLabel("Email").fill("a@b.c");
@@ -353,7 +450,8 @@ test("manual control: clicks land where aimed, local fields keep their keys, Esc
 test("replacing asks first, then runs only the new task", async () => {
   plan = [hang];
   await send("first");
-  await button("Stop").waitFor();
+  // The first task has to be waiting on the model before its reply is swapped below.
+  await page.getByText("Planning step 1").first().waitFor();
   await send("second");
   await page.getByRole("alertdialog").waitFor();
   assert.equal(await page.evaluate(() => document.activeElement.textContent), "Cancel");
@@ -440,7 +538,7 @@ test("the app loads when browser storage is blocked", async () => {
   await connected();
   await page.getByRole("separator").focus();
   await page.keyboard.press("ArrowRight");
-  assert.equal(await page.getByRole("separator").getAttribute("aria-valuenow"), "476");
+  assert.equal(await page.getByRole("separator").getAttribute("aria-valuenow"), "416");
 });
 
 test("restarting the browser reports progress and brings back a fresh view", async () => {
@@ -473,7 +571,46 @@ test("text contrast is at least 4.5:1 in both themes, and fonts are local", asyn
   await page.reload();
   await connected();
   assert.deepEqual([...new Set(requests)].filter((host) => host !== "localhost"), []);
-  assert.equal(await page.evaluate(() => document.fonts.load('14px "Inter Variable"').then((faces) => faces.length > 0)), true);
+  assert.equal(await page.evaluate(() => document.fonts.load('14px "Archivo Variable"').then((faces) => faces.length > 0)), true);
+});
+
+test("every status colour is readable in both themes", async () => {
+  const failures = [];
+  const check = async (state) => {
+    for (const theme of ["dark", "light"]) {
+      await page.evaluate((value) => { document.documentElement.dataset.theme = value; }, theme);
+      await page.waitForTimeout(400);
+      failures.push(...(await page.evaluate(lowContrast)).map((text) => `${state} ${theme} ${text}`));
+    }
+  };
+  plan = [act("goto", { url: `${siteUrl}/shop` }), { ...act("click", { selector: "#buy" }), risk: "Places an order" }, finish];
+  await send("buy it");
+  await page.getByRole("alertdialog").waitFor();
+  await check("approval");
+  await button("I'll do it").click();
+  await button("Hand back").waitFor();
+  await check("takeover");
+  await button("Hand back").click();
+  await page.getByText("Task completed.").waitFor();
+  await check("done");
+  plan = [act("goto", { url: `${siteUrl}/login` }), finish];
+  await send("sign in");
+  await page.getByRole("heading", { name: /Sign in to localhost/ }).waitFor();
+  await check("sign-in");
+  assert.deepEqual(failures, []);
+});
+
+test("the theme follows the system until one is chosen", async () => {
+  const theme = () => page.evaluate(() => document.documentElement.dataset.theme);
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.waitForFunction(() => document.documentElement.dataset.theme === "light");
+  await button("Settings").click();
+  await button("Dark").click();
+  await page.reload();
+  await connected();
+  assert.equal(await theme(), "dark");
 });
 
 test("reduced motion leaves no lasting animation", async () => {

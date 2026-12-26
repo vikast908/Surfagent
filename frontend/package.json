@@ -7,11 +7,10 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
-    "test": "next lint && tsc --noEmit --noUnusedLocals --noUnusedParameters && node --import tsx --test test/runState.test.ts"
+    "test": "next lint && tsc --noEmit --noUnusedLocals --noUnusedParameters && node --import tsx --test test/runState.test.ts test/plainSteps.test.ts"
   },
   "dependencies": {
-    "@fontsource-variable/inter": "^6.0.0",
-    "@fontsource-variable/jetbrains-mono": "^6.0.0",
+    "@fontsource-variable/archivo": "^6.0.0",
     "next": "^14.2.0",
     "react": "^18.3.0",
     "react-dom": "^18.3.0"

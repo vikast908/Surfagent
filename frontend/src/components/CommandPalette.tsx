@@ -63,13 +63,13 @@ function Palette({ commands, onClose }: { commands: Command[]; onClose: () => vo
   return (
     <div className="fixed inset-0 z-dialog flex items-start justify-center p-4 lg:pt-24 bg-scrim" onClick={onClose}>
       <div ref={ref} role="dialog" aria-modal="true" aria-label="Commands" onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg bg-bg-surface border border-border-strong rounded-card shadow-overlay overflow-hidden animate-slide-in">
+        className="w-full max-w-lg bg-bg-surface rounded-card shadow-overlay overflow-hidden animate-slide-in">
         <div className="flex items-center gap-2 px-4 border-b border-border-subtle">
-          <Icon name="search" className="w-4 h-4 text-text-muted" />
+          <Icon name="search" className="w-5 h-5 text-text-muted" />
           <input type="text" role="combobox" data-autofocus aria-label="Search commands" aria-expanded="true" aria-controls={listId} aria-autocomplete="list"
             aria-activedescendant={current >= 0 ? optionId(current) : undefined}
             value={query} onChange={(e) => { setQuery(e.target.value); setActive(0); }} placeholder="Search commands"
-            className="flex-1 min-h-12 bg-transparent text-sm text-text-primary placeholder:text-text-muted outline-none"
+            className="flex-1 min-h-12 bg-transparent text-base text-text-primary placeholder:text-text-muted outline-none"
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing) return;
               if (e.key === "ArrowDown") move(current + 1);
@@ -85,7 +85,7 @@ function Palette({ commands, onClose }: { commands: Command[]; onClose: () => vo
           {matches.map((command, index) => (
             <div key={command.id} id={optionId(index)} role="option" aria-selected={index === current}
               onMouseMove={() => setActive(index)} onClick={() => choose(command)}
-              className={`flex items-center gap-3 px-4 min-h-touch text-sm cursor-pointer ${index === current ? "bg-accent/10 text-text-primary" : "text-text-secondary"}`}>
+              className={`flex items-center gap-3 px-4 min-h-touch text-sm cursor-pointer ${index === current ? "bg-bg-elevated text-text-primary" : "text-text-secondary"}`}>
               <span className="flex-1 truncate">{command.label}</span>
               {(command.hint || command.group) && <span className="text-xs text-text-muted">{command.hint || command.group}</span>}
             </div>
