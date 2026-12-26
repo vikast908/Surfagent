@@ -93,7 +93,7 @@ test("empty plans end as incomplete after three model calls", async () => {
   assert.equal(h.history[0].outcome, "incomplete");
 });
 
-test("a task Claude declines stops at once and says so", async () => {
+test("a task the model declines stops at once and says so", async () => {
   const agent = new Agent({ provider: "anthropic", apiKey: "fixture", vision: false });
   let calls = 0;
   agent.client = { messages: { create: async () => { calls++; return { stop_reason: "refusal", content: [] }; } } };
@@ -102,7 +102,7 @@ test("a task Claude declines stops at once and says so", async () => {
   await h.controller.run.finished;
   assert.equal(h.controller.run.status, "failed");
   assert.equal(calls, 1);
-  assert.match(JSON.stringify(h.events), /Claude declined this task/);
+  assert.match(JSON.stringify(h.events), /The model declined this task/);
 });
 
 test("done completes, and an unfinished done is reported as incomplete", async () => {

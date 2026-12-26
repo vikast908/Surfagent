@@ -163,6 +163,9 @@ Controls have 10px corners and cards 14px. The strap, the approval sheet and the
 
 ## Components
 
+### Logo
+A mouse pointer riding a wave, white on a pitch tile with rounded corners. `icon.svg` is the browser tab icon and the README logo, `apple-icon.png` is the home-screen icon, and `Logo` in `ui.tsx` draws the same shapes with the tokens. Change all three together. It stands before the name, never replaces it, and never changes with the state.
+
 ### The strap
 State in the wide cut, then the goal, then the current step on a second line. Controls sit on the right in the strap's own colors. The filled one is the likely next step. Stop is set apart from the others and never moves.
 

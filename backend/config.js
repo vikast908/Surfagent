@@ -31,6 +31,12 @@ const PROVIDERS = {
     model: "deepseek-chat",
     vision: false,
   },
+  openrouter: {
+    keyName: "OPENROUTER_API_KEY",
+    baseURL: "https://openrouter.ai/api/v1",
+    model: "~anthropic/claude-sonnet-latest", // an alias, so it doesn't stop working when a model is retired
+    vision: true,
+  },
 };
 
 export function resolveProvider(env = process.env) {
@@ -43,6 +49,10 @@ export function resolveProvider(env = process.env) {
   if (!apiKey || apiKey.startsWith("your-")) {
     throw new Error(`LLM_PROVIDER is "${provider}", so ${preset.keyName} must be set in backend/.env.`);
   }
+  const model = env.LLM_MODEL || preset.model;
+  if (provider === "openrouter" && !model.includes("/")) {
+    throw new Error(`LLM_MODEL is "${model}", but OpenRouter names look like "anthropic/claude-sonnet-5.6". Change it, or remove it to use ${preset.model}.`);
+  }
   let baseURL = preset.baseURL;
   if (provider !== "anthropic" && env.LLM_BASE_URL) {
     const host = new URL(env.LLM_BASE_URL).hostname;
@@ -53,7 +63,7 @@ export function resolveProvider(env = process.env) {
     baseURL = env.LLM_BASE_URL;
   }
   const vision = env.LLM_VISION ? env.LLM_VISION.toLowerCase() !== "off" : preset.vision;
-  return { provider, apiKey, baseURL, model: env.LLM_MODEL || preset.model, vision };
+  return { provider, apiKey, baseURL, model, vision };
 }
 
 export function resolvePort(env = process.env) {

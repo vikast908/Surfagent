@@ -11,7 +11,7 @@
 > `lib/*.ts`, `app/globals.css`, `tailwind.config.ts`).
 > **Lineage:** `design.txt` ("Calm Intelligence v2") → this operational spec.
 
-**Current version: v3.0.2.** See §11 for what changed in each version.
+**Current version: v3.0.3.** See §11 for what changed in each version.
 
 ---
 
@@ -103,6 +103,9 @@ current step and every run control. Nothing else repeats the state. Its whole fi
   user has to act. Text selection is yellow too, and so is warning text in the dark theme.
   The finished green also marks the answer. The connect screen uses the solid accent. The empty
   browser is dark, like a screen that is off, because green would say the agent is working.
+- **Logo:** stands before the name in the header and on the connect screen, and is the browser tab icon. It is
+  decoration, so screen readers get only the name. It isn't a button, never moves and never shows state. Below
+  380px the header keeps the name and drops the logo, so the three buttons still fit.
 - **Wording:** steps are shown in plain words (`lib/plainSteps.ts`): no code selectors, milliseconds or
   pixel counts. The exact step is in the tooltip. Approvals follow the stricter rule in J6.
 - **Theme:** follows the system until Light or Dark is chosen in Settings.
@@ -282,8 +285,8 @@ motion is enforced globally and is a **release gate** — the end-state must be 
 
 ## 7. Error & recovery
 - **Command failed:** banner with the reason. Whatever the user typed is still there.
-- **Task failed:** red message in the chat; Try again on the strap, or run it again from History. If Claude declines
-  the task, it stops at once and the chat says so.
+- **Task failed:** red message in the chat; Try again on the strap, or run it again from History. If the model
+  declines the task, it stops at once and the chat says so.
 - **Browser failed:** Restart browser in the browser pane.
 - **Damaged file:** say which list is affected, leave the file unchanged, offer to set it aside.
 - **Undo:** clearing the chat. Deleting a macro or login is confirmed first because it can't be undone.
@@ -353,6 +356,8 @@ Flag any dead end, silent load, missing recovery, or motion-only meaning. Output
 production quality, not demo."*
 
 ## 11. Changelog
+- **v3.0.3 (2026-12-26):** Added the logo to the header, the connect screen and the browser tab. The message for a
+  declined task says "The model" instead of "Claude", because OpenRouter reaches models from many companies.
 - **v3.0.2 (2026-12-26):** The agent can use Blood Browser instead of Chromium. A page that crashes shows the existing
   "The browser isn't running" card with **Restart browser** instead of freezing the live view, and the agent's next
   action opens a fresh browser. When other tabs are open,

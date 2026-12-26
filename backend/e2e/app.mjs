@@ -723,6 +723,22 @@ test("every status colour is readable in both themes", async () => {
   assert.deepEqual(failures, []);
 });
 
+test("the logo is the tab icon, and the header fits narrow phones", async () => {
+  for (const [rel, type] of [["icon", "image/svg+xml"], ["apple-touch-icon", "image/png"]]) {
+    const icon = await fetch(new URL(await page.locator(`link[rel="${rel}"]`).getAttribute("href"), UI));
+    assert.equal(icon.headers.get("content-type").split(";")[0], type);
+  }
+  await page.context().close();
+  await open({ viewport: { width: 320, height: 568 }, hasTouch: true });
+  await button("Chat").click();
+  const header = page.locator("header");
+  for (const [width, logos] of [[320, 0], [360, 0], [380, 1], [390, 1]]) {
+    await page.setViewportSize({ width, height: 700 });
+    assert.equal(await header.locator("h1 svg:visible").count(), logos, `logo at ${width}px`);
+    assert.ok(await header.evaluate((node) => node.scrollWidth <= node.clientWidth && node.clientHeight < 60), `the header doesn't fit at ${width}px`);
+  }
+});
+
 test("the theme follows the system until one is chosen", async () => {
   const theme = () => page.evaluate(() => document.documentElement.dataset.theme);
   await page.emulateMedia({ colorScheme: "dark" });

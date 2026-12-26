@@ -59,8 +59,9 @@ addresses through `BrowserManager._goto`, which works around a Blood Browser bug
 Chromium as the *user's* browser.
 
 ## Backend / LLM providers
-`LLM_PROVIDER` = `anthropic` | `openai` | `deepseek`. Current Claude models reject a forced `tool_choice`, so the
-Anthropic call uses `auto` and the prompt asks for the tool. DeepSeek is OpenAI-compatible (custom
+`LLM_PROVIDER` = `anthropic` | `openai` | `deepseek` | `openrouter`. Current Claude models reject a forced
+`tool_choice`, so the Anthropic and OpenRouter calls use `auto` and the prompt asks for the tool. OpenRouter can report
+a failure inside a 200 response. Don't send it an `HTTP-Referer`: that lists the app publicly. DeepSeek is OpenAI-compatible (custom
 `baseURL`, default `deepseek-chat`) and **text-only**, so visual grounding is off for it unless `LLM_VISION` is set.
 `backend/runs.js` owns the active run: its status, open request (`confirm` or `login`) and events. The
 server sends `snapshot`, `run_status`, `run_event`, `browser_state`, `screenshot` and the history, macro and

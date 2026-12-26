@@ -30,6 +30,19 @@ export function Icon({ name, className = "w-4 h-4" }: { name: IconName; classNam
   );
 }
 
+// The same drawing as app/icon.svg, in the colours of the theme. The name is always next to it.
+export function Logo({ className = "" }: { className?: string }) {
+  return (
+    <svg aria-hidden="true" className={`flex-shrink-0 ${className}`} viewBox="0 0 32 32">
+      <rect width="32" height="32" rx="7.5" className="fill-accent" />
+      <g fill="none" className="stroke-on-accent" strokeLinecap="round" strokeLinejoin="round">
+        <path className="fill-on-accent" strokeWidth="2.2" d="M12 4.3v13.8l4.1-3.7h6.8z" />
+        <path strokeWidth="3.2" d="M4.9 26.2c3.3-3.9 7.1-3.9 11.1-1.3s7.8 2.6 11.1-1.3" />
+      </g>
+    </svg>
+  );
+}
+
 export function Spinner() {
   return <span role="img" aria-label="In progress" className="inline-block w-3.5 h-3.5 rounded-full border-2 border-current border-t-transparent animate-spin-slow flex-shrink-0" />;
 }

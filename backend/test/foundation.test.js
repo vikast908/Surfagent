@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -173,4 +174,55 @@ test("Claude is asked for the tool without forcing it, and a plan written as tex
   assert.deepEqual(JSON.parse(await ask([{ type: "text", text: JSON.stringify(plan) }], "end_turn")), plan);
   assert.deepEqual(JSON.parse(await ask([{ type: "text", text: "Sure!" }], "end_turn")).actions, []);
   await assert.rejects(ask([], "refusal"), /declined/);
+});
+
+test("OpenRouter has its own address and default model, and explains a model name from another provider", () => {
+  const env = { LLM_PROVIDER: "openrouter", OPENROUTER_API_KEY: "key" };
+  assert.deepEqual(resolveProvider(env), {
+    provider: "openrouter", apiKey: "key", baseURL: "https://openrouter.ai/api/v1", model: "~anthropic/claude-sonnet-latest", vision: true,
+  });
+  assert.equal(resolveProvider({ ...env, LLM_MODEL: "openai/gpt-6.2-sol" }).model, "openai/gpt-6.2-sol");
+  assert.throws(() => resolveProvider({ ...env, LLM_MODEL: "deepseek-chat" }), /OpenRouter names look like/);
+  assert.throws(() => resolveProvider({ ...env, LLM_BASE_URL: "https://api.deepseek.com" }), /points at deepseek/);
+  assert.throws(() => resolveProvider({ LLM_PROVIDER: "openrouter" }), /OPENROUTER_API_KEY/);
+});
+
+test("OpenRouter requests don't force the tool, and failures inside a normal response are noticed", async () => {
+  const requests = [];
+  let reply;
+  const server = http.createServer(async (req, res) => {
+    let body = "";
+    for await (const part of req) body += part;
+    requests.push({ url: req.url, headers: req.headers, body: JSON.parse(body) });
+    res.writeHead(reply.status || 200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(reply.body));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const agent = new Agent({ provider: "openrouter", apiKey: "key", model: "maker/model", baseURL: `http://127.0.0.1:${server.address().port}/api/v1` });
+    const plan = JSON.stringify({ plan: "Open it", actions: [] });
+    const ask = (body, status) => { reply = { body, status }; return agent._callOpenAI(); };
+    const answer = (message, finish_reason = "stop") => ask({ choices: [{ message, finish_reason }] });
+
+    agent.conversationHistory = [{ role: "user", content: "state" }];
+    agent._pendingImage = "aW1n";
+    assert.equal(await answer({ tool_calls: [{ function: { name: "execute_browser_actions", arguments: plan } }] }), plan);
+    const [{ url, headers, body }] = requests;
+    assert.equal(url, "/api/v1/chat/completions");
+    assert.equal(headers.authorization, "Bearer key");
+    assert.equal(headers["http-referer"], undefined, "a referer would list the app publicly on OpenRouter");
+    assert.equal(body.model, "maker/model");
+    assert.equal(body.tool_choice, "auto");
+    assert.equal(body.messages.at(-1).content[1].type, "image_url");
+
+    assert.equal(await answer({ content: `\`\`\`json\n${plan}\n\`\`\`` }), plan);
+    assert.deepEqual(JSON.parse(await answer({ content: "Sure!" })).actions, []);
+    await assert.rejects(ask({ error: { code: 502, message: "Provider is down" } }), /Provider is down/);
+    await assert.rejects(ask({ choices: [{ error: { code: 429, message: "Too busy" }, finish_reason: "error" }] }), /Too busy/);
+    await assert.rejects(answer({ content: null, refusal: "No" }, "content_filter"), (err) => err.declined);
+    await assert.rejects(ask({ error: { code: 403, message: "Refused", metadata: { error_type: "refusal" } } }, 403), (err) => err.error.metadata.error_type === "refusal");
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
 });

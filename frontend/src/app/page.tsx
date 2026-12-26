@@ -13,7 +13,7 @@ import PairingScreen from "@/components/PairingScreen";
 import { HistoryPanel, MacrosPanel, SettingsPanel } from "@/components/panels";
 import RunStrap from "@/components/RunStrap";
 import StepFeed from "@/components/StepFeed";
-import { Button, Icon, IconButton } from "@/components/ui";
+import { Button, Icon, IconButton, Logo } from "@/components/ui";
 import { useAgent } from "@/context/AgentContext";
 import { useOnlineStatus } from "@/hooks/useOnlineStatus";
 import { readStored, writeStored } from "@/lib/storage";
@@ -204,7 +204,9 @@ export default function Home() {
       <main id="main-content" className="grid flex-1 min-h-0 grid-cols-1 grid-rows-phone lg:grid-cols-desk lg:grid-rows-desk">
         <div className={`${inChat} lg:flex col-start-1 row-start-1 row-span-2 lg:row-span-3 flex-col min-h-0 min-w-0 bg-bg-surface`}>
           <header className="flex flex-shrink-0 items-center justify-between gap-2 pl-4 pr-1 sm:pr-2 py-2 border-b border-border-subtle">
-            <h1 className="text-lg font-bold font-wide text-text-primary">SurfAgent</h1>
+            <h1 className="flex items-center gap-2 text-lg font-bold font-wide text-text-primary">
+              <Logo className="w-6 h-6 max-[379px]:hidden" />SurfAgent
+            </h1>
             <div role="group" aria-label="Open" className="flex">
               {PANELS.map(({ name, label }) => (
                 <button key={name} id={`open-${name}`} type="button" aria-expanded={panel === name} onClick={() => setPanel(panel === name ? null : name)}

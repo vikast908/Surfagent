@@ -25,7 +25,8 @@ Runs on the user's own computer: a local agent server, a browser without a windo
 - Terms in use: task, step, run, macro, saved login, take control, hand back.
 
 ## Brand Commitments
-The name SurfAgent. No logo or other brand assets exist.
+The name SurfAgent, and the logo: a mouse pointer riding a wave, in white on the accent green. The file is
+`frontend/src/app/icon.svg`. No other brand assets exist.
 
 ## Evidence on Hand
 No testimonials, usage figures or customers exist. Do not invent any.

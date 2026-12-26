@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://img.shields.io/badge/SurfAgent-AI%20Browser%20Agent-4F46E5?style=for-the-badge&logo=google-chrome&logoColor=white" alt="SurfAgent" />
+  <img src="frontend/src/app/icon.svg" width="96" alt="SurfAgent logo: a mouse pointer riding a wave" />
 </p>
 
 <h1 align="center">SurfAgent</h1>
@@ -15,6 +15,7 @@
   <img src="https://img.shields.io/badge/OpenAI-GPT--4o-412991?style=flat-square&logo=openai" alt="OpenAI" />
   <img src="https://img.shields.io/badge/Anthropic-Claude-D97706?style=flat-square" alt="Anthropic" />
   <img src="https://img.shields.io/badge/DeepSeek-OpenAI--compatible-4F46E5?style=flat-square" alt="DeepSeek" />
+  <img src="https://img.shields.io/badge/OpenRouter-Many%20models-0B5440?style=flat-square" alt="OpenRouter" />
   <img src="https://img.shields.io/badge/TypeScript-Ready-3178C6?style=flat-square&logo=typescript" alt="TypeScript" />
   <img src="https://img.shields.io/badge/License-MIT-green?style=flat-square" alt="MIT License" />
 </p>
@@ -36,7 +37,7 @@
 
 ## Quick Start
 
-You need Node.js 20 or later and an API key from Anthropic, OpenAI or DeepSeek.
+You need Node.js 20 or later and an API key from Anthropic, OpenAI, DeepSeek or OpenRouter.
 
 ```bash
 git clone https://github.com/vikast908/Surfagent.git
@@ -95,13 +96,14 @@ Backend config lives in `backend/.env` (copy from `backend/.env.example`); front
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `LLM_PROVIDER` | `anthropic` | `anthropic` · `openai` · `deepseek` |
+| `LLM_PROVIDER` | `anthropic` | `anthropic` · `openai` · `deepseek` · `openrouter` |
 | `ANTHROPIC_API_KEY` | — | Required when provider is `anthropic` |
 | `OPENAI_API_KEY` | — | Required when provider is `openai` |
 | `DEEPSEEK_API_KEY` | — | Required when provider is `deepseek` (OpenAI-compatible, text-only) |
-| `LLM_MODEL` | per-provider | Override the model. The defaults are `claude-sonnet-5-6`, `gpt-4o` and `deepseek-chat` |
+| `OPENROUTER_API_KEY` | — | Required when provider is `openrouter`: one key for models from many companies. Pages go through OpenRouter to the company that runs the model |
+| `LLM_MODEL` | per-provider | Override the model. The defaults are `claude-sonnet-5-6`, `gpt-4o`, `deepseek-chat` and, for OpenRouter, `~anthropic/claude-sonnet-latest`. OpenRouter names have the form `company/model`; pick one that [supports tools](https://openrouter.ai/models?supported_parameters=tools) |
 | `LLM_BASE_URL` | per-provider | Override API base URL (OpenAI-compatible providers) |
-| `LLM_VISION` | `on` (`off` for deepseek) | Feed page screenshots to the model (needs a vision-capable model) |
+| `LLM_VISION` | `on` (`off` for deepseek) | Feed page screenshots to the model. Set it to `off` for an OpenRouter model that can't read images |
 | `BROWSER_ENGINE` | `chromium` | `chromium` · `blood` (see [The browser](#the-browser)) |
 | `BLOOD_PRIVATE_NETWORKS` | `off` | Blood Browser only: `on` lets pages reach this computer and your local network, for example a site you're developing |
 | `HEADLESS` | `true` | Chromium only: `false` opens a real window for debugging |
@@ -241,7 +243,7 @@ The font is **Archivo**, bundled with the app. The theme follows your system, or
 | Frontend | Next.js 14, React 18, Tailwind CSS, TypeScript |
 | Backend | Node.js (ES Modules) |
 | Browser | Chromium through Playwright. Blood Browser is optional |
-| LLM | OpenAI GPT-4o · Anthropic Claude · DeepSeek (OpenAI-compatible) |
+| LLM | OpenAI GPT-4o · Anthropic Claude · DeepSeek · any tool-using model on OpenRouter |
 | Communication | WebSocket with acknowledged commands and a 15s heartbeat |
 | Streaming | JPEG screenshots, up to 2 a second |
 | Encryption | AES-256-GCM (Node.js crypto) |

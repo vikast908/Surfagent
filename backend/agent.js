@@ -343,9 +343,8 @@ ERROR RECOVERY:
 export class Agent {
   constructor({ provider, apiKey, model, vision, baseURL }) {
     this.provider = provider;
-    // OpenAI-compatible providers (OpenAI itself + DeepSeek — https://api-docs.deepseek.com)
-    // share the OpenAI SDK and the _callOpenAI code path; only baseURL/model differ.
-    this.apiFormat = (provider === "openai" || provider === "deepseek") ? "openai" : "anthropic";
+    // OpenAI, DeepSeek and OpenRouter share the OpenAI SDK and the _callOpenAI code path.
+    this.apiFormat = provider === "anthropic" ? "anthropic" : "openai";
     if (this.apiFormat === "openai") {
       this.client = new OpenAI({ apiKey, ...(baseURL ? { baseURL } : {}) });
       this.model = model || (provider === "deepseek" ? "deepseek-chat" : "gpt-4o");
@@ -734,32 +733,36 @@ export class Agent {
       tool_choice: { type: "auto" } // current Claude models reject a forced tool
     }, { signal: this._abort.signal });
 
-    if (response.stop_reason === "refusal") throw Object.assign(new Error("Claude declined this task."), { declined: true });
+    if (response.stop_reason === "refusal") throw declined();
     const toolCall = response.content.find(c => c.type === "tool_use");
     if (toolCall) {
       return JSON.stringify(toolCall.input);
     }
-    // Earlier plans are in the history as JSON, so the model sometimes answers the same way.
-    const text = response.content.filter(c => c.type === "text").map(c => c.text).join("").trim();
-    if (text.startsWith("{")) return text;
-    return '{"plan": "Waiting", "actions": []}';
+    return planFromText(response.content.filter(c => c.type === "text").map(c => c.text).join(""));
   }
 
   async _callOpenAI() {
+    // OpenRouter reaches many models. Some reject a forced tool, and some think before they answer.
+    const anyModel = this.provider === "openrouter";
     const response = await this.client.chat.completions.create({
       model: this.model,
-      max_tokens: 2048,
+      max_tokens: anyModel ? 16000 : 2048,
       messages: [{ role: "system", content: SYSTEM_PROMPT }, ...this._buildCallMessages("openai")],
       tools: OPENAI_TOOLS,
-      tool_choice: { type: "function", function: { name: "execute_browser_actions" } }
+      tool_choice: anyModel ? "auto" : { type: "function", function: { name: "execute_browser_actions" } }
     }, { signal: this._abort.signal });
 
-    const toolCall = response.choices[0]?.message?.tool_calls?.[0];
+    const choice = response.choices?.[0];
+    // OpenRouter reports some provider failures inside a successful response.
+    const error = response.error ?? choice?.error;
+    if (error) throw Object.assign(new Error(error.message), { error });
+    if (choice?.message?.refusal || choice?.finish_reason === "content_filter") throw declined();
+    const toolCall = choice?.message?.tool_calls?.[0];
     if (toolCall) {
       // Returns { plan: "...", actions: [...] }
       return toolCall.function.arguments;
     }
-    return '{"plan": "Waiting", "actions": []}';
+    return planFromText(choice?.message?.content);
   }
 
   // ─── Agent loop ────────────────────────────────────────────────────
@@ -862,8 +865,8 @@ export class Agent {
         if (this.stopped) return;
         this.conversationHistory = this.conversationHistory.slice(0, historyLength);
         ui.logger?.logLLMError(err);
-        if (err.declined) { // asking again gets the same answer
-          ui.error("Claude declined this task, so I stopped. Try wording it differently, or use another model.");
+        if (err.declined || err.error?.metadata?.error_type === "refusal") { // asking again gets the same answer
+          ui.error("The model declined this task, so I stopped. Try wording it differently, or use another model.");
           return "failed";
         }
         ui.error(`The model request failed (attempt ${++failuresInARow.model} of 3): ${cleanErr(err.message)}`);
@@ -1097,6 +1100,15 @@ function parseUrl(value) {
   } catch {
     return null;
   }
+}
+
+const declined = () => Object.assign(new Error("The model declined this task."), { declined: true });
+
+// Earlier plans are in the history as JSON, so a model that isn't forced to use the tool
+// sometimes answers the same way.
+function planFromText(text) {
+  const plan = (text || "").trim().replace(/^```(?:json)?\s*|\s*```$/g, "");
+  return plan.startsWith("{") ? plan : '{"plan": "Waiting", "actions": []}';
 }
 
 // Strip ANSI color codes + collapse whitespace from provider/Playwright errors so the
