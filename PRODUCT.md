@@ -1,7 +1,5 @@
 # Product
 
-<!-- impeccable:product-schema 1 -->
-
 ## Platform
 
 web
@@ -16,7 +14,7 @@ SurfAgent carries out a task described in plain words in a real browser. Success
 The agent works in a real browser that the user can see and take over at any moment, then hand back. It asks before steps that are hard to undo.
 
 ## Operating Context
-Runs on the user's own computer: a local agent server, a headless browser, and this web client, which shows the live page and carries the conversation. One paired browser at a time. Used on desktop and on phone-sized screens.
+Runs on the user's own computer: a local agent server, a browser without a window (Chromium, or optionally Blood Browser), and this web client, which shows the live page and carries the conversation. One paired browser at a time. Used on desktop and on phone-sized screens.
 
 ## Capabilities and Constraints
 - Start, pause, resume, stop and replace a task. Take control and hand back.

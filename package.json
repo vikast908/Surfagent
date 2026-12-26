@@ -9,6 +9,7 @@
   "scripts": {
     "setup": "npm ci --prefix backend && npm ci --prefix frontend && npm run install:browser",
     "install:browser": "node backend/node_modules/playwright/cli.js install chromium",
+    "install:blood": "node backend/install-blood.js",
     "postinstall": "npm run setup",
     "dev:frontend": "npm run dev --prefix frontend",
     "dev:backend": "npm run dev --prefix backend",

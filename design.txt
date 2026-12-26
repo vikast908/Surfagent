@@ -26,14 +26,10 @@ Calm, competent AI that is transparent, controllable, and trustworthy.
 # 🧠 2. Cognitive UX Layers (CORE)
 
 ## 🎯 Intent Layer (Always Visible)
-Goal: Book cheapest flight Mumbai → Delhi
+Goal: Find the cheapest flight Mumbai → Delhi
 
-## 🧩 Plan Layer (Collapsible)
-Plan:
-1. Open travel website
-2. Search flights
-3. Compare prices
-4. Book cheapest option
+## 🧩 Plan Layer (Why it's doing this)
+The reason for the current step, in one or two sentences. The number of steps left is never known, so never imply it.
 
 ## ⚡ Execution Layer (Live)
 → Opening makemytrip.com  
@@ -45,9 +41,7 @@ Confidence: High
 Risk: Payment step requires confirmation  
 
 ## 🧠 Memory Layer
-Memory:
-- Preferred airline: Indigo  
-- Budget: ₹5000  
+The pages the agent has visited in this run. Nothing is remembered about the user between runs.
 
 ---
 
@@ -141,40 +135,36 @@ A surface has a border or a shadow, never both. Only things that float have a sh
 
 # 🧠 9. Execution Feed (Enhanced)
 
-⏳ Opening website  
-✅ Form filled  
-❌ Failed: Button not visible  
-💡 Suggestion: Scroll or wait  
+Newest step first, in plain words: "Opened makemytrip.com", not the selector.  
+A failed step says what went wrong, and "Adjusting" says what the agent tries next.  
 
 ---
 
 # ⚙️ 10. Blocker Handling UI
 
-⚠️ CAPTCHA detected  
-→ Waiting for user input  
-→ Resume after completion  
+The strap turns blue and says why: a CAPTCHA, a payment page, an error page.  
+The user solves it on the live page and hands back. The agent continues from there.  
 
 ---
 
 # 🧩 11. Intervention System
 
-[ Pause ] [ Resume ] [ Retry ] [ Skip Step ] [ Take Control ]
+[ Pause ] [ Resume ] [ Take control ] [ Hand back ] [ Stop ]  
+When a step needs approval: [ Skip it ] [ I'll do it ] [ Approve ] [ Stop task ]  
 
 ---
 
 # 🔁 12. Replayability
 
-▶ Replay Run  
-⏮ Step Back  
-🔁 Retry from Step  
+Try again repeats a task that failed, stopped or didn't finish. History repeats any of the last 30.  
+A run always starts from the beginning. Stepping back isn't possible in a live browser.  
 
 ---
 
 # 🧠 13. Memory Visibility
 
-Memory:
-- Preferred airline: Indigo  
-- Budget: ₹5000  
+While it runs: pages visited, beside the steps.  
+Afterwards: where it went, and the answer as the strongest block in the chat.  
 
 ---
 

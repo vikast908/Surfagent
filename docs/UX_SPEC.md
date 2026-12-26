@@ -11,7 +11,7 @@
 > `lib/{protocol,runState,telemetry}.ts`, `app/globals.css`, `tailwind.config.ts`).
 > **Lineage:** `design.txt` ("Calm Intelligence v2") → this operational spec.
 
-**Current version: v3.0.1.** See §11 for what changed in each version.
+**Current version: v3.0.2.** See §11 for what changed in each version.
 
 ---
 
@@ -347,6 +347,9 @@ Flag any dead end, silent load, missing recovery, or motion-only meaning. Output
 production quality, not demo."*
 
 ## 11. Changelog
+- **v3.0.2 (2026-12-26):** The agent can use Blood Browser instead of Chromium. A page that crashes shows the existing
+  "The browser isn't running" card with **Restart browser** instead of freezing the live view, and the agent's next
+  action opens a fresh browser. While an address opens in Blood Browser, the live view keeps the last page.
 - **v3.0.1 (2026-12-26):** Review fixes. The approval sheet leaves the live page visible on short phones, offers
   Reconnect, and closes when the task is stopping. Scrolling moves the part of the page under the pointer. New
   messages don't move the chat while the user reads older ones. See details opens the run that just ended. A

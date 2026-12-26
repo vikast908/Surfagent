@@ -5,10 +5,22 @@ export const DATA_DIR = process.env.SURFAGENT_DATA_DIR || path.join(os.homedir()
 
 export const LOGS_DIR = path.join(DATA_DIR, "logs");
 export const VAULT_FILE = path.join(DATA_DIR, "vault.enc");
-export const SESSION_FILE = path.join(DATA_DIR, "browser_session.json");
+export const CHROMIUM_SESSION_FILE = path.join(DATA_DIR, "browser_session.json");
+export const BLOOD_SESSION_FILE = path.join(DATA_DIR, "blood_session.json");
 export const MACROS_FILE = path.join(DATA_DIR, "macros.json");
 export const RUNS_FILE = path.join(DATA_DIR, "runs.json");
 export const INSTALL_FILE = path.join(DATA_DIR, "install.json");
+export const BLOOD_DIR = path.join(DATA_DIR, "blood-browser");
+export const BLOOD_FILE = path.join(BLOOD_DIR, "blood-browser");
+export const BLOOD_DISTRO = "surfagent-browser";
+
+const ENGINES = ["chromium", "blood"];
+
+export function resolveEngine(env = process.env) {
+  const engine = (env.BROWSER_ENGINE || "chromium").toLowerCase();
+  if (!ENGINES.includes(engine)) throw new Error(`Unknown BROWSER_ENGINE "${engine}". Use one of: ${ENGINES.join(", ")}.`);
+  return engine;
+}
 
 const PROVIDERS = {
   anthropic: { keyName: "ANTHROPIC_API_KEY", model: undefined, vision: true },

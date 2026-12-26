@@ -4,7 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { SessionAuth, allowedOrigins, loadInstall } from "../auth.js";
-import { resolveProvider } from "../config.js";
+import { resolveEngine, resolveProvider } from "../config.js";
+import { bloodCommand } from "../blood.js";
+import { BrowserManager } from "../browser.js";
 import { MAX_TASK_LENGTH, agentActionError, parseCommand } from "../protocol.js";
 import { ListStore } from "../store.js";
 import { CredentialVault, normalizeOrigin } from "../vault.js";
@@ -37,7 +39,8 @@ test("pairing is single use, survives restart and revokes the earlier session", 
   assert.equal(restarted.sessionFor(request(first.cookie)), null);
   assert.ok(restarted.sessionFor(request(second.cookie)));
   assert.equal(auth.originAllowed("https://evil.example"), false);
-  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  // Windows has no such file modes.
+  if (process.platform !== "win32") assert.equal(fs.statSync(file).mode & 0o777, 0o600);
 });
 
 test("vault matches the exact origin only", () => {
@@ -132,4 +135,13 @@ test("planner actions are checked by type and parameters", () => {
   assert.ok(agentActionError({ type: "click", params: {} }, known));
   assert.ok(agentActionError({ type: "toString" }, known));
   assert.ok(agentActionError({ type: "extract_data" }, known));
+});
+
+test("Chromium is the default engine, and each engine keeps its own sign-ins", () => {
+  assert.equal(resolveEngine({}), "chromium");
+  assert.equal(resolveEngine({ BROWSER_ENGINE: "Blood" }), "blood");
+  assert.throws(() => resolveEngine({ BROWSER_ENGINE: "firefox" }), /Unknown BROWSER_ENGINE/);
+  assert.notEqual(new BrowserManager({ engine: "blood" }).sessionFile, new BrowserManager({ engine: "chromium" }).sessionFile);
+  assert.equal(bloodCommand([], { platform: "win32" })[0], "wsl.exe");
+  assert.equal(bloodCommand([], { platform: "linux" })[0], "sh");
 });

@@ -44,7 +44,18 @@ names). When code and the spec disagree, fix one or the other **in the same PR**
 drift. Keep §10 (backlog) and §11 (changelog) current.
 
 Design lineage: `design.txt` ("Calm Intelligence v2") is the philosophical source; `docs/UX_SPEC.md`
-is its operational form.
+is its operational form. `DESIGN.md` describes the look (color, type, components) and `PRODUCT.md` the audience,
+scope and terms.
+
+## Browser
+The agent drives a browser through Playwright. `BROWSER_ENGINE` = `chromium` (default) | `blood`. Each keeps its own
+sign-in file. Blood Browser is optional because it is new and has had no security audit.
+`backend/blood.js` starts it on a free local port with a random token, and on Windows inside the WSL distribution
+`surfagent-browser`. `backend/install-blood.js` (`npm run install:blood`) installs it: change the version and all
+SHA-256 values together. It needs Playwright 1.66.1 or later, because `window.open` hangs with older versions. Open
+addresses through `BrowserManager._goto`, which works around a Blood Browser bug. After a change to `browser.js`, run
+`backend/test/browser.test.js` and `backend/e2e/app.mjs` with both engines. The end-to-end tests always use
+Chromium as the *user's* browser.
 
 ## Backend / LLM providers
 `LLM_PROVIDER` = `anthropic` | `openai` | `deepseek`. DeepSeek is OpenAI-compatible (custom

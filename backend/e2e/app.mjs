@@ -563,6 +563,8 @@ test("replacing asks first, then runs only the new task", async () => {
   plan = [finish];
   await button("Replace task").click();
   await page.getByText("Everything is finished").waitFor();
+  // The run is saved when it ends, just after its answer appears.
+  await finished("second");
   assert.deepEqual(app.controller.runs.read().items.slice(-2).map((r) => [r.instruction, r.outcome]), [["first", "stopped"], ["second", "completed"]]);
 });
 

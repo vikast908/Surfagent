@@ -17,6 +17,8 @@ const PAGES = {
     <a href="/article">Read more</a><form method="post" action="/order"><input name="qty" value="1"><button id="go">Go</button></form>
     <form method="get" action="/article" role="search"><input name="q" id="q"><button>Search</button></form>`,
   "/values": `<h1>Profile</h1><input type="password" value="s3cret-pass"><input name="card" value="4111111111111111"><textarea>private note</textarea><button>Next page</button>`,
+  "/popup": `<title>opener</title><button onclick="window.open('/article')">Continue with Example</button>`,
+  "/busy": `<title>busy</title><script>for (let i = 0; i < 5; i++) fetch("/never");</script>`,
   "/cookies": `<div role="dialog">We use cookies <button onclick="this.parentNode.remove()">Reject all</button></div>
     <button onclick="document.title='continued'">Continue</button>`,
 };
@@ -24,6 +26,7 @@ let server, base, browser;
 
 before(async () => {
   server = http.createServer((req, res) => {
+    if (req.url === "/never") return;
     res.setHeader("Content-Type", "text/html");
     res.end(PAGES[req.url.split("?")[0]] || "<h1>Welcome</h1>");
   });
@@ -36,6 +39,7 @@ before(async () => {
 after(async () => {
   browser.stopStreaming();
   await browser.close();
+  server.closeAllConnections();
   server.close();
 });
 let visits = 0;
@@ -162,4 +166,47 @@ test("closing the active tab moves to one that is still open", async () => {
   await popup.close();
   await new Promise((resolve) => setTimeout(resolve, 100));
   assert.equal(browser.page.isClosed(), false);
+});
+
+test("a pop-up window opens as a tab and leaves its opener usable", async () => {
+  await open("/popup");
+  await browser.execute({ type: "click", params: { text: "Continue with Example" } });
+  await browser.execute({ type: "wait", params: { ms: 300 } });
+  await browser.execute({ type: "switch_tab", params: { tab: "new" } });
+  assert.match(browser.getUrl(), /article/);
+  assert.ok((await browser.captureFrame()).tabs.length === 2);
+  await browser.execute({ type: "switch_tab", params: { tab: "close" } });
+  assert.equal(await browser.page.title(), "opener");
+});
+
+test("leaving a page that is still loading, and a failed address, both end on a real page", async () => {
+  await open("/busy");
+  await open("/shop");
+  assert.ok(await browser.page.locator("#buy").isVisible());
+  await assert.rejects(browser.execute({ type: "goto", params: { url: "http://nohost.invalid/" } }));
+  // Chromium puts up its own error page a moment after the failure.
+  await browser.execute({ type: "wait", params: { ms: 500 } });
+  assert.notEqual(browser.getUrl(), "about:blank");
+});
+
+test("a crashed page is reported, and the next action opens a fresh browser", async () => {
+  await open("/shop");
+  const states = [];
+  browser.onState = (state) => states.push(state);
+  const session = await browser.context.newCDPSession(browser.page);
+  session.send("Page.crash").catch(() => {});
+  for (let i = 0; i < 50 && !states.includes("crashed"); i++) await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.deepEqual(states, ["crashed"]);
+  await open("/shop");
+  assert.deepEqual(states, ["crashed", "ready"]);
+  assert.ok(await browser.page.locator("#buy").isVisible());
+});
+
+test("a browser that dies is reported instead of leaving a frozen view", async () => {
+  await open("/shop");
+  const states = [];
+  browser.onState = (state) => states.push(state);
+  await browser.browser.close();
+  assert.deepEqual(states, ["crashed"]);
+  assert.equal(browser.page, null);
 });

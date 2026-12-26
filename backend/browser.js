@@ -2,7 +2,8 @@ import crypto from "crypto";
 import fs from "fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { chromium } from "playwright";
-import { SESSION_FILE } from "./config.js";
+import { launchBlood } from "./blood.js";
+import { BLOOD_SESSION_FILE, CHROMIUM_SESSION_FILE, resolveEngine } from "./config.js";
 import { quarantine, writeFileAtomic } from "./store.js";
 import { normalizeOrigin } from "./vault.js";
 
@@ -46,8 +47,25 @@ export function isSensitiveTarget(target) {
   return target.submits && target.method === "post" && !target.hasPassword && !ROUTINE_SUBMIT.test(target.label);
 }
 
+async function launchChromium() {
+  // Headless by default: the live view streams into the SurfAgent UI. Set
+  // HEADLESS=false to open the real window for debugging.
+  const headless = process.env.HEADLESS !== "false";
+  const args = ["--no-sandbox", "--disable-setuid-sandbox", "--disable-blink-features=AutomationControlled"];
+  if (!headless) args.push("--start-maximized");
+  const browser = await chromium.launch({
+    headless, args,
+    // The server saves the session first and then closes the browser itself.
+    handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false,
+  });
+  const userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+  return { browser, options: { viewport: headless ? VIEWPORT : null, userAgent } };
+}
+
 export class BrowserManager {
-  constructor({ sessionFile = SESSION_FILE, onState = () => {} } = {}) {
+  // Each engine keeps its own session file, so neither reads or overwrites the other's sign-ins.
+  constructor({ engine = resolveEngine(), sessionFile = engine === "blood" ? BLOOD_SESSION_FILE : CHROMIUM_SESSION_FILE, onState = () => {} } = {}) {
+    this.engine = engine;
     this.sessionFile = sessionFile;
     this.onState = onState;
     this.browser = null;
@@ -70,22 +88,10 @@ export class BrowserManager {
 
   async launch() {
     if (this.browser) return;
-    // Headless by default: the live view streams into the SurfAgent UI. Set
-    // HEADLESS=false to open the real window for debugging.
-    const headless = process.env.HEADLESS !== "false";
-    const args = ["--no-sandbox", "--disable-setuid-sandbox", "--disable-blink-features=AutomationControlled"];
-    if (!headless) args.push("--start-maximized");
-
-    const browser = await chromium.launch({
-      headless, args,
-      // The server saves the session first and then closes the browser itself.
-      handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false,
-    });
+    const { browser, options } = this.engine === "blood"
+      ? { browser: await launchBlood(), options: { viewport: VIEWPORT } }
+      : await launchChromium();
     try {
-      const options = {
-        viewport: headless ? VIEWPORT : null,
-        userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-      };
       this.context = await this._newContext(browser, options);
       await this.context.addInitScript(() => {
         Object.defineProperty(navigator, "webdriver", { get: () => false });
@@ -162,6 +168,7 @@ export class BrowserManager {
     const refreshTitle = () => page.title().then((title) => this._titles.set(page, title)).catch(() => {});
     page.on("domcontentloaded", refreshTitle);
     page.on("load", refreshTitle);
+    page.on("crash", () => this._pageCrashed(page));
     page.on("close", async () => {
       if (page !== this.page || !this.context) return;
       const open = this.context.pages().filter((p) => !p.isClosed());
@@ -169,6 +176,17 @@ export class BrowserManager {
         this.page = open.at(-1) || (await this.context.newPage());
       } catch { /* the whole browser is closing */ }
     });
+  }
+
+  // A crashed page can't be used again, so the whole browser is closed. The app then
+  // offers a restart, and the agent's next action opens a fresh browser by itself.
+  async _pageCrashed(page) {
+    if (page !== this.page) return;
+    // Saving can stall on a dead page, so it gets two seconds.
+    await Promise.race([this.saveSessionState(), sleep(2000)]);
+    if (page !== this.page) return;
+    await this.close({ keepSession: false }).catch(() => {});
+    this.onState("crashed");
   }
 
   async _activate(page) {
@@ -193,6 +211,24 @@ export class BrowserManager {
 
   getUrl() {
     return this.page?.url() || "about:blank";
+  }
+
+  // Blood Browser can scramble or stall a page that is opened while the last one is
+  // still loading. Passing through an empty page ends the old one first.
+  async _goto(address) {
+    const page = this.page;
+    const options = { waitUntil: "domcontentloaded", timeout: 15000 };
+    if (this.engine !== "blood" || page.url() === "about:blank") return page.goto(address, options);
+    this._detour = true; // the live view keeps the last page instead of flashing an empty one
+    try {
+      await page.goto("about:blank", options);
+      return await page.goto(address, options);
+    } catch (err) {
+      await page.goBack({ ...options, timeout: 5000 }).catch(() => {});
+      throw err;
+    } finally {
+      this._detour = false;
+    }
   }
 
   // ─── Frames ────────────────────────────────────────────────────────
@@ -225,11 +261,11 @@ export class BrowserManager {
   async captureFrame() {
     const page = this.page;
     const generation = this.generation;
-    if (!page) return null;
+    if (!page || this._detour) return null;
     try {
       const elements = await page.evaluate(visibleTargets);
       const buffer = await page.screenshot({ type: "jpeg", quality: 70, scale: "css" });
-      if (page !== this.page || generation !== this.generation) return null;
+      if (page !== this.page || generation !== this.generation || this._detour) return null;
       const pages = this.context.pages();
       return {
         image: buffer.toString("base64"),
@@ -287,7 +323,7 @@ export class BrowserManager {
       if (!this.page) await this.launch();
       this.revision++;
       switch (input.action) {
-        case "navigate": return this.page.goto(toHttpUrl(input.url), { waitUntil: "domcontentloaded", timeout: 15000 });
+        case "navigate": return this._goto(toHttpUrl(input.url));
         case "click": return this.page.mouse.click(input.x, input.y);
         case "scroll":
           // The part of the page under the pointer is the part that scrolls.
@@ -471,7 +507,7 @@ export class BrowserManager {
     switch (type) {
       case "goto": {
         const url = toHttpUrl(params.url);
-        await this.page.goto(url, { waitUntil: "domcontentloaded", timeout: 15000 });
+        await this._goto(url);
         this.trackNavigation();
         if (this.checkRedirectLoop()) {
           throw new Error("Redirect loop detected — the page keeps bouncing between URLs");
