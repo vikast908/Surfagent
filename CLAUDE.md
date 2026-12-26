@@ -49,9 +49,11 @@ is its operational form.
 ## Backend / LLM providers
 `LLM_PROVIDER` = `anthropic` | `openai` | `deepseek`. DeepSeek is OpenAI-compatible (custom
 `baseURL`, default `deepseek-chat`) and **text-only**, so visual grounding is auto-off for it.
-The agent loop (`backend/agent.js`) emits observability events the UI consumes: `stage`,
-`partial_result`, `self_correction`, `summary`, `confirm_action` (+ `action_decision` reply), and
-`run_history` (runs persisted to `~/.surfagent/runs.json`). Page state includes a `txt` field
+`backend/runs.js` owns the active run: its status, open request (`confirm` or `login`) and events. The
+server sends `snapshot`, `run_status` and `run_event`, and answers every command with `ack` or
+`rejected`. Commands are validated in `backend/protocol.js`; the matching client types are in
+`frontend/src/lib/protocol.ts`, so change both together. Runs persist to `~/.surfagent/runs.json`.
+Run `npm test` from the root before opening a PR. Page state includes a `txt` field
 (readable article prose) — keep it populated so text-only models can read content pages. Secrets
 (`backend/.env`) are gitignored; never log credentials or send them to the LLM. Engineering/UX
 "strict standards" also live in `GEMINI.md`.

@@ -1,0 +1,378 @@
+// Full-stack checks: the built web app, the real server and a real browser. Only the
+// model is scripted, and the site under automation is a local fixture.
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { after, before, beforeEach, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { chromium } from "playwright";
+import { Agent } from "../agent.js";
+import { SessionAuth, allowedOrigins, loadInstall } from "../auth.js";
+import { BrowserManager } from "../browser.js";
+import { Logger } from "../logger.js";
+import { createServer } from "../server.js";
+import { ListStore } from "../store.js";
+import { CredentialVault } from "../vault.js";
+
+const WS_PORT = 18080;
+const UI_PORT = 13000;
+const UI = `http://localhost:${UI_PORT}`;
+const frontend = fileURLToPath(new URL("../../frontend/", import.meta.url));
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), "surfagent-e2e-"));
+
+const SITE = {
+  "/shop": '<title>Shop</title><button id="buy" onclick="document.title=\'BOUGHT\'">Buy now</button><input id="note" aria-label="Note" style="display:block;margin:200px 100px;width:300px;height:40px">',
+  "/login": '<title>Sign in</title><form action="/account"><label>Email <input name="email" type="email" required></label><label>Password <input name="pw" type="password" required></label><button>Sign in</button></form>',
+};
+let site, siteUrl, web, app, auth, browser, chrome, page, plan;
+
+const act = (type, params = {}) => ({ plan: `${type} step`, confidence: "high", actions: [{ type, params }] });
+const finish = act("done", { summary: "Everything is finished" });
+const hang = (agent) => new Promise((_, reject) => agent._abort.signal.addEventListener("abort", () => reject(new Error("aborted"))));
+
+function createAgent() {
+  const agent = new Agent({ provider: "openai", apiKey: "fixture", vision: false });
+  agent._callOpenAI = async () => {
+    const next = plan.length > 1 ? plan.shift() : plan[0];
+    return JSON.stringify(typeof next === "function" ? await next(agent) : next);
+  };
+  return agent;
+}
+
+before(async () => {
+  site = http.createServer((req, res) => {
+    res.setHeader("Content-Type", "text/html");
+    res.end(SITE[req.url.split("?")[0]] || "<title>Account</title><h1>Welcome</h1>");
+  });
+  await new Promise((resolve) => site.listen(0, "127.0.0.1", resolve));
+  siteUrl = `http://localhost:${site.address().port}`;
+
+  const file = path.join(dir, "install.json");
+  auth = new SessionAuth({ install: loadInstall(file), origins: allowedOrigins({ FRONTEND_PORT: String(UI_PORT) }), file });
+  browser = new BrowserManager({ sessionFile: path.join(dir, "session.json") });
+  app = createServer({
+    browser, auth, createAgent,
+    vault: new CredentialVault("secret", { file: path.join(dir, "vault.enc") }),
+    logger: new Logger({ dir: path.join(dir, "logs"), redact: (text) => browser.redact(text) }),
+    macros: new ListStore(path.join(dir, "macros.json"), () => true, 100),
+    runs: new ListStore(path.join(dir, "runs.json"), () => true, 30),
+  });
+  await browser.launch();
+  await new Promise((resolve) => app.server.listen(WS_PORT, "127.0.0.1", resolve));
+
+  const next = "node_modules/next/dist/bin/next";
+  execFileSync(process.execPath, [next, "build"], { cwd: frontend, stdio: "pipe", env: { ...process.env, NEXT_PUBLIC_WS_PORT: String(WS_PORT) } });
+  web = spawn(process.execPath, [next, "start", "-p", String(UI_PORT)], { cwd: frontend, stdio: "ignore" });
+  for (let i = 0; i < 100 && !(await fetch(UI).then((res) => res.ok, () => false)); i++) await new Promise((resolve) => setTimeout(resolve, 200));
+  chrome = await chromium.launch();
+});
+after(async () => {
+  await chrome?.close();
+  web?.kill();
+  await app?.close();
+  site?.close();
+});
+beforeEach(async () => {
+  await page?.context().close();
+  await app.controller.stop();
+  await open();
+});
+
+async function open(options = {}) {
+  const context = await chrome.newContext({ viewport: { width: 1280, height: 800 }, ...options });
+  page = await context.newPage();
+  page.setDefaultTimeout(8000);
+  await page.goto(`${UI}/#pair=${auth.code}`);
+  await connected();
+}
+const connected = () => page.getByPlaceholder("Describe a task").waitFor();
+async function finished(task) {
+  for (let i = 0; i < 200; i++) {
+    const run = app.controller.run;
+    if (run?.instruction === task && run.settled) return run;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.fail(`"${task}" didn't finish`);
+}
+const send = async (task) => {
+  await page.getByLabel("Task", { exact: true }).fill(task);
+  await page.keyboard.press("Enter");
+};
+const button = (name) => page.getByRole("button", { name, exact: true });
+
+test("pairing: the code leaves the address bar, and an unpaired browser is asked for one", async () => {
+  assert.equal(new URL(page.url()).hash, "");
+  await page.reload();
+  await connected();
+  const other = await (await chrome.newContext()).newPage();
+  await other.goto(UI);
+  await other.getByRole("heading", { name: "Connect this browser" }).waitFor();
+  await other.getByLabel("Link or code").fill("wrong");
+  await other.keyboard.press("Enter");
+  await other.getByText("isn't valid any more").waitFor();
+  await other.context().close();
+});
+
+test("a rejected task keeps the draft and an accepted one clears it", async () => {
+  const input = page.getByLabel("Task", { exact: true });
+  await page.keyboard.press("Tab");
+  await input.press("Enter");
+  await page.getByText("Describe a task first.").waitFor();
+  await input.fill("x".repeat(2005));
+  await page.getByText("Shorten this by 5 characters").waitFor();
+  assert.equal(await button("Send task").isDisabled(), true);
+
+  const { start } = app.controller;
+  app.controller.start = async () => { throw new Error("Rejected by test"); };
+  await send("keep me");
+  await page.getByText("Rejected by test").waitFor();
+  assert.equal(await input.inputValue(), "keep me");
+  app.controller.start = start;
+  plan = [finish];
+  await input.press("Enter");
+  await page.getByText("Everything is finished").waitFor();
+  assert.equal(await input.inputValue(), "");
+});
+
+test("approval: focus starts on Skip, Tab stays inside, and nothing happens before Approve", async () => {
+  plan = [act("goto", { url: `${siteUrl}/shop` }), act("click", { selector: "#buy" }), finish];
+  await send("buy it");
+  const dialog = page.getByRole("alertdialog");
+  await dialog.waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), "Skip it");
+  for (let i = 0; i < 5; i++) {
+    await page.keyboard.press("Tab");
+    assert.equal(await page.evaluate(() => Boolean(document.activeElement.closest("[role=alertdialog]"))), true);
+  }
+  await page.keyboard.press("Control+k");
+  assert.equal(await page.getByRole("dialog").count(), 0);
+  assert.equal(await browser.page.title(), "Shop");
+  await page.reload();
+  await dialog.waitFor();
+  await button("Approve").click();
+  assert.equal((await finished("buy it")).status, "completed");
+  assert.equal(await browser.page.title(), "BOUGHT");
+});
+
+test("sign-in on a phone is visible, validates, and leaves no password behind", async () => {
+  await page.context().close();
+  await open({ viewport: { width: 390, height: 640 }, hasTouch: true });
+  plan = [act("goto", { url: `${siteUrl}/login` }), finish];
+  await send("sign in");
+  await page.getByRole("heading", { name: /Sign in to localhost/ }).waitFor();
+  await button("Sign in").click();
+  await page.getByText("Password is required.").waitFor();
+  await page.getByLabel("Email").fill("a@b.c");
+  await page.getByLabel("Password").fill("hunter22-secret");
+  await page.getByLabel(/Save this login/).check();
+  await button("Sign in").click();
+  await finished("sign in");
+  assert.equal(await browser.page.title(), "Account");
+
+  const stored = await page.evaluate(() => JSON.stringify(localStorage));
+  const files = fs.readdirSync(dir, { recursive: true }).map((f) => path.join(dir, f)).filter((f) => fs.statSync(f).isFile());
+  assert.equal(stored.includes("hunter22-secret"), false);
+  assert.deepEqual(files.filter((f) => fs.readFileSync(f, "utf-8").includes("hunter22-secret")), []);
+
+  plan = [act("goto", { url: `${siteUrl}/login` }), finish];
+  await page.getByRole("button", { name: "Chat", exact: true }).click();
+  await send("again");
+  await page.getByText(/Using your saved login/).waitFor({ state: "attached" });
+  assert.equal((await finished("again")).status, "completed");
+  assert.equal(await browser.page.title(), "Account");
+});
+
+test("manual control: clicks land where aimed, local fields keep their keys, Escape hands back", async () => {
+  plan = [act("goto", { url: `${siteUrl}/shop` }), hang];
+  await send("open the shop");
+  await page.getByText("Planning step 2").first().waitFor();
+  await button("Take control").click();
+  await button("Hand back").waitFor();
+  const surface = page.getByTestId("browser-surface");
+  await page.getByRole("button", { name: "Click Note" }).click();
+  await surface.focus();
+  await page.keyboard.type("hi there");
+  await page.waitForFunction(() => true);
+  await browser.settled();
+  assert.equal(await browser.page.inputValue("#note"), "hi there");
+
+  await page.setViewportSize({ width: 1100, height: 700 });
+  await page.getByLabel("Text to type into the page").fill("local");
+  await page.getByLabel("Task", { exact: true }).fill("draft");
+  await browser.settled();
+  assert.equal(await browser.page.inputValue("#note"), "hi there");
+
+  await surface.focus();
+  await page.keyboard.press("Tab");
+  assert.notEqual(await page.evaluate(() => document.activeElement.dataset.testid), "browser-surface");
+  await surface.focus();
+  await page.keyboard.press("Escape");
+  await button("Take control").waitFor();
+  await button("Stop").click();
+  await page.getByText("Task stopped.").waitFor();
+});
+
+test("replacing asks first, then runs only the new task", async () => {
+  plan = [hang];
+  await send("first");
+  await button("Stop").waitFor();
+  await send("second");
+  await page.getByRole("alertdialog").waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), "Cancel");
+  plan = [finish];
+  await button("Replace task").click();
+  await page.getByText("Everything is finished").waitFor();
+  assert.deepEqual(app.controller.runs.read().items.slice(-2).map((r) => [r.instruction, r.outcome]), [["first", "stopped"], ["second", "completed"]]);
+});
+
+test("clear and undo keep messages that arrive in between", async () => {
+  plan = [finish];
+  await send("one");
+  await page.getByText("Task completed.").waitFor();
+  await button("Clear chat").click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Clear chat" }).click();
+  await send("two");
+  await page.getByText("two", { exact: true }).first().waitFor();
+  await button("Undo").click();
+  await page.getByText("one", { exact: true }).first().waitFor();
+  assert.ok(await page.getByText("two", { exact: true }).count());
+});
+
+test("the palette announces, wraps and scrolls its active option", async () => {
+  await page.keyboard.press("Control+k");
+  const box = page.getByRole("combobox");
+  const active = () => box.evaluate((el) => {
+    const option = document.getElementById(el.getAttribute("aria-activedescendant"));
+    const list = option.parentElement.getBoundingClientRect();
+    const rect = option.getBoundingClientRect();
+    return { selected: option.getAttribute("aria-selected"), visible: rect.top >= list.top - 1 && rect.bottom <= list.bottom + 1 };
+  });
+  await page.keyboard.press("ArrowUp");
+  assert.deepEqual(await active(), { selected: "true", visible: true });
+  await box.fill("zzzz");
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await box.getAttribute("aria-activedescendant"), null);
+  await box.fill("history");
+  await page.keyboard.press("Enter");
+  await page.getByRole("region", { name: "History" }).waitFor();
+});
+
+test("macros: empty, damaged and failed saves are told apart", async () => {
+  const file = path.join(dir, "macros.json");
+  fs.rmSync(file, { force: true });
+  await page.reload();
+  await connected();
+  await button("Macros").click();
+  await page.getByText("No macros yet").waitFor();
+  await button("Add macro").click();
+  await page.getByLabel("Name").fill("Morning");
+  await page.getByRole("region", { name: "Macros" }).getByLabel("Task").fill("check news");
+  fs.writeFileSync(file, "{broken");
+  await button("Save macro").click();
+  await page.getByText(/could not be read/).waitFor();
+  assert.equal(await page.getByLabel("Name").inputValue(), "Morning");
+  await page.reload();
+  await connected();
+  await button("Macros").click();
+  await page.getByText("Your macros couldn't be read").waitFor();
+  await button("Set the file aside and start fresh").click();
+  await page.getByText("No macros yet").waitFor();
+});
+
+test("the composer stays reachable on a small screen with long history open", async () => {
+  const runs = Array.from({ length: 30 }, (_, i) => ({ id: String(i), instruction: `Run ${i}`, startedAt: new Date().toISOString(), outcome: "completed", steps: [] }));
+  fs.writeFileSync(path.join(dir, "runs.json"), JSON.stringify(runs));
+  await page.context().close();
+  await open({ viewport: { width: 320, height: 568 } });
+  await button("History").click();
+  await page.getByText("Run 29").waitFor();
+  const box = await page.getByLabel("Task", { exact: true }).boundingBox();
+  assert.ok(box.y + box.height < 568);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+});
+
+test("the app loads when browser storage is blocked", async () => {
+  await page.context().close();
+  const context = await chrome.newContext();
+  await context.addInitScript(() => {
+    for (const name of ["getItem", "setItem"]) Storage.prototype[name] = () => { throw new DOMException("blocked"); };
+  });
+  page = await context.newPage();
+  await page.goto(`${UI}/#pair=${auth.code}`);
+  await connected();
+  await page.getByRole("separator").focus();
+  await page.keyboard.press("ArrowRight");
+  assert.equal(await page.getByRole("separator").getAttribute("aria-valuenow"), "476");
+});
+
+test("restarting the browser reports progress and brings back a fresh view", async () => {
+  const { generation } = browser;
+  await button("Restart browser").click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Restart browser" }).click();
+  await page.getByText("Restarting the browser…").waitFor();
+  await page.getByText("Restarting the browser…").waitFor({ state: "detached" });
+  assert.equal(browser.generation, generation + 1);
+  await page.getByAltText(/Live view of about:blank/).waitFor();
+});
+
+test("text contrast is at least 4.5:1 in both themes, and fonts are local", async () => {
+  const requests = [];
+  page.on("request", (request) => requests.push(new URL(request.url()).hostname));
+  plan = [act("goto", { url: `${siteUrl}/shop` }), { ...act("click", { selector: "#missing" }), risk: "Might fail" }, hang];
+  await send("fill the screen");
+  await page.getByText("Adjusting:").waitFor();
+  for (const theme of ["Dark", "Light"]) {
+    await button("Settings").click();
+    await button(theme).click();
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(400);
+    const failures = [...(await page.evaluate(lowContrast))];
+    await button("Settings").click();
+    await page.waitForTimeout(300);
+    failures.push(...(await page.evaluate(lowContrast)));
+    assert.deepEqual(failures, [], theme);
+  }
+  await page.reload();
+  await connected();
+  assert.deepEqual([...new Set(requests)].filter((host) => host !== "localhost"), []);
+  assert.equal(await page.evaluate(() => document.fonts.load('14px "Inter Variable"').then((faces) => faces.length > 0)), true);
+});
+
+test("reduced motion leaves no lasting animation", async () => {
+  await page.context().close();
+  await open({ reducedMotion: "reduce" });
+  plan = [hang];
+  await send("work");
+  await button("Stop").waitFor();
+  await page.waitForTimeout(100);
+  assert.equal(await page.evaluate(() => document.getAnimations().length), 0);
+});
+
+function lowContrast() {
+  const parse = (color) => {
+    const [r, g, b, a = 1] = color.match(/[\d.]+/g).map(Number);
+    return [r, g, b, a];
+  };
+  const over = (top, under) => top.slice(0, 3).map((c, i) => c * top[3] + under[i] * (1 - top[3]));
+  const luminance = (rgb) => {
+    const [r, g, b] = rgb.map((c) => (c / 255 <= 0.04045 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const failures = [];
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) {
+    const el = walker.currentNode.parentElement;
+    if (!walker.currentNode.data.trim() || el.closest("script, style, :disabled, .sr-only, .skip-link") || !el.getClientRects().length) continue;
+    const chain = [];
+    for (let node = el; node; node = node.parentElement) chain.unshift(parse(getComputedStyle(node).backgroundColor));
+    const background = chain.reduce((under, top) => over(top, under), [255, 255, 255]);
+    const text = over(parse(getComputedStyle(el).color), background);
+    const [high, low] = [luminance(text), luminance(background)].sort((a, b) => b - a);
+    const ratio = (high + 0.05) / (low + 0.05);
+    if (ratio < 4.5) failures.push(`${walker.currentNode.data.trim().slice(0, 30)}: ${ratio.toFixed(2)}`);
+  }
+  return failures;
+}

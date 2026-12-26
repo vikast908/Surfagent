@@ -48,7 +48,7 @@ export ANTHROPIC_API_KEY=sk-...                                  # Anthropic (Cl
 npx surfagent
 ```
 
-SurfAgent will automatically launch its backend, frontend, and open the UI in your browser. All logs and saved credentials are stored locally in `~/.surfagent`.
+SurfAgent starts its server and web app, waits until both respond, and opens a link that connects your browser. The link works once, and SurfAgent accepts one browser at a time. All logs and saved credentials are stored locally in `~/.surfagent`.
 
 > **Note:** the `npx` flow requires the package to be published to npm. For local development or contributing, use **Manual Setup** below.
 
@@ -70,7 +70,7 @@ git clone https://github.com/vikast908/Surfagent.git
 cd Surfagent
 
 # Install dependencies for both parts
-npm run install:all
+npm ci            # also installs both parts and the matching Chromium
 
 # Configure the backend
 cd backend
@@ -106,16 +106,18 @@ Backend config lives in `backend/.env` (copy from `backend/.env.example`); front
 | `LLM_BASE_URL` | per-provider | Override API base URL (OpenAI-compatible providers) |
 | `LLM_VISION` | `on` (`off` for deepseek) | Feed page screenshots to the model (needs a vision-capable model) |
 | `HEADLESS` | `true` | Run the browser headless (streamed to the UI). `false` opens a real window for debugging |
-| `PORT` | `8080` | WebSocket server port |
-| `WS_AUTH_TOKEN` | `surfagent_dev_token_2026` | **Change this** — shared token the UI uses to connect |
-| `VAULT_SECRET` | dev default | **Change this** — AES key for the credential vault |
+| `PORT` | `8080` | Agent server port (listens on this computer only) |
+| `FRONTEND_PORT` | `3000` | Web app port. Set it in your shell when using `npm start` |
+| `ALLOWED_ORIGINS` | — | Extra web app origins allowed to connect, comma separated |
+| `VAULT_SECRET` | random, per install | Encryption secret for saved logins. Without it, SurfAgent uses the key it creates in `~/.surfagent/install.json` |
 
 ### Frontend — `frontend/.env.local`
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `NEXT_PUBLIC_WS_URL` | `ws://localhost:8080` | Backend WebSocket URL |
-| `NEXT_PUBLIC_WS_AUTH_TOKEN` | `surfagent_dev_token_2026` | Must match the backend `WS_AUTH_TOKEN` |
+| `NEXT_PUBLIC_WS_PORT` | `8080` | Agent server port. `npm start` sets it for you |
+
+When you run the two parts separately, open the `#pair=` link printed by the backend.
 
 ---
 
@@ -137,10 +139,10 @@ Backend config lives in `backend/.env` (copy from `backend/.env.example`); front
 
 | Feature | Description |
 |---------|-------------|
-| **30+ Blocker Detection** | CAPTCHA, login walls, payment flows, OAuth, OTP, file uploads |
-| **Auto Login with Vault** | Encrypted credential storage, auto-fills on login pages |
+| **Blocker Detection** | Visible CAPTCHAs and short blocking pages (payment, access denied, certificate errors) hand control to you |
+| **Saved Logins** | Encrypted, and filled only on the exact site they were saved for |
 | **Multi-Step Login** | Handles email-first → password-next flows (Google, Coursera) |
-| **Sensitive Action Guard** | Blocks before delete/purchase/checkout/pay — explicit Approve / Skip / Take-over gate |
+| **Sensitive Action Guard** | Asks before buying, deleting, sending or submitting, based on the real page control |
 | **Stuck Detection** | Detects when page hasn't changed, warns LLM to change approach |
 | **Failed Action Memory** | Tracks what failed, prevents LLM from repeating mistakes |
 | **Validation Error Detection** | Reads form errors, feeds to LLM for re-fill |
@@ -149,11 +151,11 @@ Backend config lives in `backend/.env` (copy from `backend/.env.example`); front
 
 | Feature | Description |
 |---------|-------------|
-| **Stage Rail** | Live phase indicator — Navigating → Reading → Acting → Verifying |
-| **Streamed Partial Results** | Extracted data streams into a Results panel as it's gathered |
+| **Current Stage** | Navigating, Reading, Acting or Checking, shown with the current action |
+| **Streamed Results** | Extracted data appears in the chat as it's gathered |
 | **Self-Correction Visibility** | Surfaces "that didn't work — trying a different approach" on failures/stuck pages |
 | **"What Changed" Summary** | Post-run recap of actions taken, pages visited, and key facts |
-| **Per-Action Confidence Gate** | Before irreversible clicks: Approve / I'll do it / Skip, with the step's risk + confidence |
+| **Approval Gate** | Approve, I'll do it, or Skip. Each approval covers one action on one target |
 | **Run History + Re-run** | Past runs persisted to `~/.surfagent/runs.json`; one-click re-run |
 
 ### Context & Cost Management
@@ -162,7 +164,6 @@ Backend config lives in `backend/.env` (copy from `backend/.env.example`); front
 |---------|-------------|
 | **Context Window Management** | Tiered memory with Task Ledger — never runs out of context |
 | **TurboQuant Compression** | ~70% fewer tokens per page state |
-| **Differential Encoding** | Only sends changed elements between steps |
 | **Session Logging** | Every action logged with timestamps, metrics, error traces |
 
 ### UI / UX
@@ -170,15 +171,14 @@ Backend config lives in `backend/.env` (copy from `backend/.env.example`); front
 | Feature | Description |
 |---------|-------------|
 | **Resizable Panels** | Drag divider between chat and browser |
-| **New Chat** | One-click to start fresh |
+| **Clear Chat** | Clears the conversation, with Undo. History is kept |
 | **Settings Panel** | Manage saved credentials (add, edit, delete) |
 | **Task Persistence** | Messages saved to localStorage across sessions |
-| **Click Feedback** | Purple ripple on screenshot clicks |
 | **Sound Notifications** | Tone on task complete/fail |
 | **Export Session** | Download chat as JSON |
 | **Editable URL Bar** | Type a URL and navigate directly |
 | **Keyboard Shortcuts** | Escape to hand back control |
-| **Reconnection Toast** | Notifies when WebSocket recovers |
+| **Reconnection** | Restores the run and any open request after a dropped connection |
 | **Command Palette** | ⌘/Ctrl+K to run any action or macro — keyboard-first |
 | **Instruction History** | ↑/↓ in the task input recalls previous instructions |
 | **Soft-Undo** | "Undo" toast restores a cleared chat |
@@ -256,18 +256,18 @@ Inspired by [Google's TurboQuant](https://research.google/blog/turboquant-redefi
 Encrypted local credential storage for auto-login:
 
 - **AES-256-GCM** encryption at rest
-- **Auto-fill** when login page detected — matches by domain
+- **Auto-fill** on the exact site only. Several matches are offered as choices
 - **Multi-step login** support (email-first, then password)
 - **Never sent to LLM** — credentials go directly to browser
 - **Settings panel** in UI — add, edit, delete saved logins
 - **Save on login** — checkbox to save credentials when entering them
 
 ```
-Settings (gear icon) → + Add
-  Domain: linkedin.com
+Settings → Add login
+  Site: linkedin.com
   Username: your-email
   Password: ••••••••
-  [Save Credentials]
+  [Save login]
 ```
 
 Next time the agent hits LinkedIn login → auto-fills from vault → continues task.
@@ -282,10 +282,14 @@ SurfAgent/
 ├── CLAUDE.md              Project guide + UI/UX governance for AI agents
 ├── docs/UX_SPEC.md        Canonical UX specification (v2.1)
 ├── backend/
-│   ├── server.js          WebSocket server — routes messages, manages lifecycle
+│   ├── server.js          HTTP pairing, WebSocket commands and startup
+│   ├── runs.js            Owns the active run, its open request and its events
+│   ├── auth.js            Pairing and the browser session cookie
+│   ├── protocol.js        Validates commands and planner actions
+│   ├── store.js           Atomic JSON files
 │   ├── agent.js           LLM agent loop — planning, execution, recovery
 │   ├── browser.js         Playwright — 17 actions, a11y tree, blocker detection
-│   ├── config.js          Global config (paths to ~/.surfagent)
+│   ├── config.js          Paths and provider settings
 │   ├── logger.js          Session logging (stores in ~/.surfagent/logs)
 │   ├── vault.js           AES-256-GCM encrypted vault (stores in ~/.surfagent)
 │   └── .env               API keys + vault secret (gitignored)
@@ -294,7 +298,7 @@ SurfAgent/
 │   ├── src/app/
 │   │   ├── page.tsx       Main layout (consumes AgentContext)
 │   │   ├── layout.tsx     Root layout with AgentProvider
-│   │   └── globals.css    Animations, ripple effects
+│   │   └── globals.css    Theme tokens and motion
 │   ├── src/context/
 │   │   └── AgentContext.tsx Global state management & WebSocket logic
 │   ├── src/components/
@@ -303,7 +307,7 @@ SurfAgent/
 │   │   └── CommandPalette.tsx ⌘/Ctrl+K command palette
 │   ├── src/hooks/
 │   │   ├── useWebSocket.ts Auto-reconnecting WebSocket with heartbeat
-│   │   ├── useFocusTrap.ts Modal focus trap + restore
+│   │   ├── useDialog.ts  Modal focus, Escape and restore
 │   │   └── useOnlineStatus.ts Network reachability
 │   ├── src/lib/
 │   │   └── telemetry.ts   Pluggable interaction telemetry
@@ -338,7 +342,7 @@ Typography: **Inter** for UI, **JetBrains Mono** for logs/code. Animations: 150-
 | Backend | Node.js (ES Modules) |
 | Browser | Playwright (Chromium, headless — streamed to UI; `HEADLESS=false` for a window) |
 | LLM | OpenAI GPT-4o · Anthropic Claude · DeepSeek (OpenAI-compatible) |
-| Communication | WebSocket with 30s heartbeat |
+| Communication | WebSocket with acknowledged commands and a 15s heartbeat |
 | Streaming | JPEG screenshots at 2fps |
 | Encryption | AES-256-GCM (Node.js crypto) |
 
@@ -358,8 +362,9 @@ Typography: **Inter** for UI, **JetBrains Mono** for logs/code. Animations: 150-
 
 ## Security
 
-- **Credentials never reach the LLM.** Saved logins are AES-256-GCM encrypted at rest (`~/.surfagent/vault.enc`) and injected directly into the browser — never sent to the model or written to logs.
-- **Change the defaults** before exposing SurfAgent beyond localhost: set a strong `WS_AUTH_TOKEN` and `VAULT_SECRET` in `backend/.env`.
+- **Credentials never reach the LLM.** Saved logins are AES-256-GCM encrypted at rest (`~/.surfagent/vault.enc`) and filled directly into the browser — never sent to the model or written to logs. Page state sent to the model says only that a field is filled, not what it contains.
+- The agent server listens on `127.0.0.1` and accepts one paired browser from an allowed origin. It isn't designed to be exposed to a network.
+- To share the code, use `npm pack` or `git archive`. Zipping the folder includes `backend/.env`, build output and other private files.
 - `backend/.env` (your API keys) is gitignored — never commit it.
 - The browser uses automation-detection mitigations but is **not** a hardened sandbox; run it on machines and accounts you trust.
 
@@ -370,7 +375,7 @@ Typography: **Inter** for UI, **JetBrains Mono** for logs/code. Animations: 150-
 Contributions are welcome!
 
 1. Read [`GEMINI.md`](GEMINI.md) (engineering standards) and [`docs/UX_SPEC.md`](docs/UX_SPEC.md) (UX standards) before making UI changes.
-2. Make sure `cd frontend && npm run build` passes with zero warnings or errors.
+2. Make sure `npm test` passes. It runs the backend tests, frontend lint and type checks, and browser tests against a production build.
 3. Keep changes surgical and well-scoped, and never commit secrets.
 
 ---
