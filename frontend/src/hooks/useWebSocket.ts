@@ -21,6 +21,7 @@ async function pairWith(code: string) {
     method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }),
   }).catch(() => null);
   if (!res) throw new Error("The agent server isn't responding. Check that it is running.");
+  if (res.status >= 500) throw new Error("The agent server had a problem connecting this browser. Try the same link again, or restart SurfAgent.");
   if (!res.ok) throw new Error("That code isn't valid any more. Use the newest link in the terminal.");
 }
 
@@ -43,6 +44,8 @@ export function useWebSocket(onMessage: (message: ServerMessage) => void) {
   const [connectionState, setConnectionState] = useState<ConnectionState>("connecting");
   const [pairError, setPairError] = useState("");
   const socketRef = useRef<WebSocket | null>(null);
+  // An open socket may still be refused. The snapshot is what proves this browser is paired.
+  const confirmedRef = useRef(false);
   const waitersRef = useRef(new Map<string, Waiter>());
   const retryTimerRef = useRef<ReturnType<typeof setTimeout>>();
   const retriesRef = useRef(0);
@@ -51,14 +54,18 @@ export function useWebSocket(onMessage: (message: ServerMessage) => void) {
 
   const connect = useCallback(() => {
     clearTimeout(retryTimerRef.current);
+    const previous = socketRef.current;
+    confirmedRef.current = false;
     const ws = new WebSocket(`${window.location.protocol === "https:" ? "wss" : "ws"}://${serverHost()}`);
     socketRef.current = ws;
+    previous?.close();
     let pingTimer: ReturnType<typeof setTimeout>;
     let pongTimer: ReturnType<typeof setTimeout>;
 
     const ended = (code?: number) => {
       if (socketRef.current !== ws) return;
       socketRef.current = null;
+      confirmedRef.current = false;
       clearTimeout(pingTimer);
       clearTimeout(pongTimer);
       waitersRef.current.forEach((waiter) => {
@@ -89,6 +96,8 @@ export function useWebSocket(onMessage: (message: ServerMessage) => void) {
       }
       if (message.type === "snapshot") {
         retriesRef.current = 0;
+        confirmedRef.current = true;
+        setPairError("");
         setConnectionState("connected");
       }
       if (message.type === "ack" || message.type === "rejected") {
@@ -149,7 +158,7 @@ export function useWebSocket(onMessage: (message: ServerMessage) => void) {
       await pairWith(code);
       reconnect();
     } catch (err) {
-      setPairError((err as Error).message);
+      if (!confirmedRef.current) setPairError((err as Error).message);
     }
   }, [reconnect]);
 
@@ -157,11 +166,13 @@ export function useWebSocket(onMessage: (message: ServerMessage) => void) {
   useEffect(() => {
     const onHashChange = () => {
       const code = takeLinkCode();
-      if (code && socketRef.current?.readyState !== WebSocket.OPEN) void pair(code);
+      if (code && !confirmedRef.current) void pair(code);
     };
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
   }, [pair]);
 
-  return { connectionState, request, reconnect, pair, pairError };
+  const dismissPairError = useCallback(() => setPairError(""), []);
+
+  return { connectionState, request, reconnect, pair, pairError, dismissPairError };
 }

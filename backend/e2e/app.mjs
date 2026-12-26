@@ -135,6 +135,61 @@ test("pairing links: a bad one says why, and one pasted into the open tab connec
   await context.close();
 });
 
+test("pairing links: one pasted before the connection is confirmed still connects", async () => {
+  const context = await chrome.newContext();
+  const other = await context.newPage();
+  other.setDefaultTimeout(8000);
+  let sockets = 0;
+  await other.routeWebSocket(`ws://localhost:${WS_PORT}/`, (ws) => {
+    // The first socket opens but never says whether this browser is paired.
+    if (++sockets > 1) ws.connectToServer();
+  });
+  await other.goto(UI);
+  while (!sockets) await other.waitForTimeout(50);
+  await other.waitForTimeout(200);
+  await other.goto(`${UI}/#pair=${auth.code}`);
+  await other.getByRole("status").getByText("Ready").waitFor();
+  await context.close();
+});
+
+test("pairing links: a server failure isn't blamed on the code", async () => {
+  const context = await chrome.newContext();
+  const other = await context.newPage();
+  other.setDefaultTimeout(8000);
+  const { code } = auth;
+  auth.pair = () => { throw new Error("disk full"); };
+  try {
+    await other.goto(`${UI}/#pair=${code}`);
+    await other.getByText("The agent server had a problem").waitFor();
+    assert.equal(await other.getByText("isn't valid any more").count(), 0);
+  } finally {
+    delete auth.pair;
+  }
+  await other.goto(`${UI}/#pair=${code}`);
+  await other.getByPlaceholder("Describe a task").waitFor();
+  await context.close();
+});
+
+test("pairing links: a failure is shown while reconnecting and cleared once connected", async () => {
+  const error = page.getByText("isn't valid any more");
+  let blocked = true;
+  await page.routeWebSocket(`ws://localhost:${WS_PORT}/`, (ws) => {
+    if (blocked) void ws.close({ code: 1011 });
+    else ws.connectToServer();
+  });
+  await page.reload();
+  await page.getByRole("status").getByText("Reconnecting").waitFor();
+  await page.goto(`${UI}/#pair=wrong`);
+  await error.waitFor();
+  await button("Dismiss").click();
+  await error.waitFor({ state: "detached" });
+  await page.goto(`${UI}/#pair=wrong-again`);
+  await error.waitFor();
+  blocked = false;
+  await page.getByRole("status").getByText("Ready").waitFor({ timeout: 15000 });
+  assert.equal(await error.count(), 0);
+});
+
 test("a rejected task keeps the draft and an accepted one clears it", async () => {
   const input = page.getByLabel("Task", { exact: true });
   await page.keyboard.press("Tab");
