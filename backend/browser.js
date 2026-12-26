@@ -222,7 +222,7 @@ export class BrowserManager {
     await Promise.race([this.saveSessionState(), sleep(2000)]);
     if (page !== this.page) return;
     await this.close({ keepSession: false }).catch(() => {});
-    this.onState("crashed");
+    if (!this.browser) this.onState("crashed"); // unless the agent already opened a fresh one
   }
 
   async _activate(page) {

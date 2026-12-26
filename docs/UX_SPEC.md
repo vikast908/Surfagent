@@ -282,7 +282,8 @@ motion is enforced globally and is a **release gate** — the end-state must be 
 
 ## 7. Error & recovery
 - **Command failed:** banner with the reason. Whatever the user typed is still there.
-- **Task failed:** red message in the chat; Try again on the strap, or run it again from History.
+- **Task failed:** red message in the chat; Try again on the strap, or run it again from History. If Claude declines
+  the task, it stops at once and the chat says so.
 - **Browser failed:** Restart browser in the browser pane.
 - **Damaged file:** say which list is affected, leave the file unchanged, offer to set it aside.
 - **Undo:** clearing the chat. Deleting a macro or login is confirmed first because it can't be undone.
