@@ -11,16 +11,26 @@ const PING_MS = 15000;
 const PONG_DEADLINE_MS = 10000;
 // Stopping waits for the current browser action, which can take up to a minute.
 const REQUEST_TIMEOUT_MS = 75000;
+const PAIR_TIMEOUT_MS = 10000;
 
 type Waiter = { resolve: (runId?: string) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> };
 
 const serverHost = () => `${window.location.hostname}:${process.env.NEXT_PUBLIC_WS_PORT || "8080"}`;
 
 async function pairWith(code: string) {
-  const res = await fetch(`${window.location.protocol}//${serverHost()}/session`, {
-    method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }),
+  const server = `${window.location.protocol}//${serverHost()}`;
+  const signal = AbortSignal.timeout(PAIR_TIMEOUT_MS);
+  const res = await fetch(`${server}/session`, {
+    method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }), signal,
   }).catch(() => null);
-  if (!res) throw new Error("The agent server isn't responding. Check that it is running.");
+  if (!res) {
+    // The browser hides a refused origin behind a network error, so check whether the server is up.
+    const running = !signal.aborted && await fetch(`${server}/health`, { mode: "no-cors", signal }).then(() => true, () => false);
+    throw new Error(running
+      ? `The agent server doesn't accept connections from ${window.location.origin}. Open the link in the terminal, or add this address to ALLOWED_ORIGINS and restart SurfAgent.`
+      : "The agent server isn't responding. Check that it is running, then open the newest link in the terminal.");
+  }
+  if (res.status >= 500) throw new Error("The agent server had a problem connecting this browser. Try the same link again, or restart SurfAgent.");
   if (!res.ok) throw new Error("That code isn't valid any more. Use the newest link in the terminal.");
 }
 
@@ -43,6 +53,8 @@ export function useWebSocket(onMessage: (message: ServerMessage) => void) {
   const [connectionState, setConnectionState] = useState<ConnectionState>("connecting");
   const [pairError, setPairError] = useState("");
   const socketRef = useRef<WebSocket | null>(null);
+  // An open socket may still be refused. The snapshot is what proves this browser is paired.
+  const confirmedRef = useRef(false);
   const waitersRef = useRef(new Map<string, Waiter>());
   const retryTimerRef = useRef<ReturnType<typeof setTimeout>>();
   const retriesRef = useRef(0);
@@ -51,16 +63,20 @@ export function useWebSocket(onMessage: (message: ServerMessage) => void) {
 
   const connect = useCallback(() => {
     clearTimeout(retryTimerRef.current);
+    const previous = socketRef.current;
+    confirmedRef.current = false;
     const ws = new WebSocket(`${window.location.protocol === "https:" ? "wss" : "ws"}://${serverHost()}`);
     socketRef.current = ws;
+    previous?.close();
     let pingTimer: ReturnType<typeof setTimeout>;
     let pongTimer: ReturnType<typeof setTimeout>;
 
     const ended = (code?: number) => {
-      if (socketRef.current !== ws) return;
-      socketRef.current = null;
       clearTimeout(pingTimer);
       clearTimeout(pongTimer);
+      if (socketRef.current !== ws) return;
+      socketRef.current = null;
+      confirmedRef.current = false;
       waitersRef.current.forEach((waiter) => {
         clearTimeout(waiter.timer);
         waiter.reject(new Error("The connection dropped before this was confirmed."));
@@ -89,6 +105,8 @@ export function useWebSocket(onMessage: (message: ServerMessage) => void) {
       }
       if (message.type === "snapshot") {
         retriesRef.current = 0;
+        confirmedRef.current = true;
+        setPairError("");
         setConnectionState("connected");
       }
       if (message.type === "ack" || message.type === "rejected") {
@@ -149,7 +167,8 @@ export function useWebSocket(onMessage: (message: ServerMessage) => void) {
       await pairWith(code);
       reconnect();
     } catch (err) {
-      setPairError((err as Error).message);
+      // An earlier session can connect while the pasted link is still being checked.
+      setPairError(confirmedRef.current ? "That link didn't work, but this browser is still connected." : (err as Error).message);
     }
   }, [reconnect]);
 
@@ -157,11 +176,15 @@ export function useWebSocket(onMessage: (message: ServerMessage) => void) {
   useEffect(() => {
     const onHashChange = () => {
       const code = takeLinkCode();
-      if (code && socketRef.current?.readyState !== WebSocket.OPEN) void pair(code);
+      // A closing socket stays confirmed until its close event arrives.
+      const connected = confirmedRef.current && socketRef.current?.readyState === WebSocket.OPEN;
+      if (code && !connected) void pair(code);
     };
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
   }, [pair]);
 
-  return { connectionState, request, reconnect, pair, pairError };
+  const dismissPairError = useCallback(() => setPairError(""), []);
+
+  return { connectionState, request, reconnect, pair, pairError, dismissPairError };
 }

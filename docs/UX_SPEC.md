@@ -120,7 +120,11 @@ are noticed. The status reads Reconnecting and the last frame is dimmed, not bla
 commands fail with a message. After the last try, Reconnect is in the banner, the browser pane and the
 palette. Being offline has its own text. A browser that isn't paired sees the connect screen.
 Opening a link that no longer works shows the reason there, and a new link pasted into the same tab
-connects without a reload.
+connects without a reload. While the app is reconnecting or disconnected, the reason appears in the
+banner and clears once connected. A server failure is never described as a bad code. Pairing gives up
+after 10s, and an address the server doesn't accept is named with how to allow it. If an earlier session
+connects while a pasted link is failing, the banner says the link didn't work and the browser is still
+connected.
 
 **J5 · Sign in** — The card names the site and shows its real fields by type. One matching saved login is
 used automatically; several are offered as choices. Matching is by exact origin. Saving is off by
@@ -282,6 +286,10 @@ Flag any dead end, silent load, missing recovery, or motion-only meaning. Output
 production quality, not demo."*
 
 ## 11. Changelog
+- **v2.2.3 (2026-12-26):** Pairing has a 10s limit, a refused address has its own message, a failed link is
+  reported even if an earlier session connects first, and a link pasted while the connection is closing is used.
+- **v2.2.2 (2026-12-26):** Pairing failures are shown in every unconnected state, server failures have their
+  own message, and a link pasted before the connection is confirmed is used instead of dropped.
 - **v2.2.1 (2026-12-26):** After clicking a page control in manual mode, typing goes to the page. A failed
   pairing link explains itself, and a link pasted into an open tab connects.
 - **v2.2 (2026-12-26):** Implemented the full-stack audit. The server owns run status and confirms every

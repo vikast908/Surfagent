@@ -185,6 +185,12 @@ export default function Home() {
           Can&apos;t reach the agent server. <Button onClick={reconnect}>Reconnect</Button>
         </div>
       )}
+      {agent.pairError && (
+        <div role="alert" className="flex items-center gap-3 pl-4 pr-2 py-1 text-xs text-error bg-error/10 border-b border-error/40">
+          <span className="flex-1 min-w-0 break-words">{agent.pairError}</span>
+          <IconButton icon="close" label="Dismiss" onClick={agent.dismissPairError} />
+        </div>
+      )}
       {agent.notice && (
         <div role="alert" className="flex items-center gap-3 pl-4 pr-2 py-1 text-xs text-error bg-error/10 border-b border-error/40">
           <span className="flex-1 min-w-0 break-words">{agent.notice}</span>

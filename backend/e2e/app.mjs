@@ -135,6 +135,119 @@ test("pairing links: a bad one says why, and one pasted into the open tab connec
   await context.close();
 });
 
+test("pairing links: one pasted before the connection is confirmed still connects", async () => {
+  const context = await chrome.newContext();
+  const other = await context.newPage();
+  other.setDefaultTimeout(8000);
+  let sockets = 0;
+  await other.routeWebSocket(`ws://localhost:${WS_PORT}/`, (ws) => {
+    // The first socket opens but never says whether this browser is paired.
+    if (++sockets > 1) ws.connectToServer();
+  });
+  await other.goto(UI);
+  while (!sockets) await other.waitForTimeout(50);
+  await other.waitForTimeout(200);
+  await other.goto(`${UI}/#pair=${auth.code}`);
+  await other.getByRole("status").getByText("Ready").waitFor();
+  await context.close();
+});
+
+test("pairing links: a server failure isn't blamed on the code", async () => {
+  const context = await chrome.newContext();
+  const other = await context.newPage();
+  other.setDefaultTimeout(8000);
+  const { code } = auth;
+  auth.pair = () => { throw new Error("disk full"); };
+  try {
+    await other.goto(`${UI}/#pair=${code}`);
+    await other.getByText("The agent server had a problem").waitFor();
+    assert.equal(await other.getByText("isn't valid any more").count(), 0);
+  } finally {
+    delete auth.pair;
+  }
+  await other.goto(`${UI}/#pair=${code}`);
+  await other.getByPlaceholder("Describe a task").waitFor();
+  await context.close();
+});
+
+test("pairing links: a failure is shown while reconnecting and cleared once connected", async () => {
+  const error = page.getByText("isn't valid any more");
+  let blocked = true;
+  await page.routeWebSocket(`ws://localhost:${WS_PORT}/`, (ws) => {
+    if (blocked) void ws.close({ code: 1011 });
+    else ws.connectToServer();
+  });
+  await page.reload();
+  await page.getByRole("status").getByText("Reconnecting").waitFor();
+  await page.goto(`${UI}/#pair=wrong`);
+  await error.waitFor();
+  await button("Dismiss").click();
+  await error.waitFor({ state: "detached" });
+  await page.goto(`${UI}/#pair=wrong-again`);
+  await error.waitFor();
+  blocked = false;
+  await page.getByRole("status").getByText("Ready").waitFor({ timeout: 15000 });
+  assert.equal(await error.count(), 0);
+});
+
+test("pairing links: a server that never answers is reported instead of waiting forever", async () => {
+  const context = await chrome.newContext();
+  const other = await context.newPage();
+  await other.route("**/session", () => {});
+  await other.goto(`${UI}/#pair=${auth.code}`);
+  await other.getByText("The agent server isn't responding").waitFor({ timeout: 15000 });
+  await context.close();
+});
+
+test("pairing links: a refused address is named instead of blaming the link or the server", async () => {
+  const context = await chrome.newContext();
+  const other = await context.newPage();
+  other.setDefaultTimeout(8000);
+  auth.origins.delete(UI);
+  try {
+    await other.goto(`${UI}/#pair=${auth.code}`);
+    await other.getByText(`doesn't accept connections from ${UI}`).waitFor();
+  } finally {
+    auth.origins.add(UI);
+  }
+  await context.close();
+});
+
+test("pairing links: a failure is still shown if an earlier session connects first", async () => {
+  let release, answer;
+  const released = new Promise((resolve) => { release = resolve; });
+  const answered = new Promise((resolve) => { answer = resolve; });
+  await page.routeWebSocket(`ws://localhost:${WS_PORT}/`, (ws) => {
+    const server = ws.connectToServer();
+    server.onMessage(async (message) => { await released; ws.send(message); });
+  });
+  await page.route("**/session", async (route) => { await answered; await route.continue(); });
+  await page.reload();
+  const posted = page.waitForRequest("**/session");
+  await page.goto(`${UI}/#pair=wrong`);
+  await posted;
+  release();
+  await page.getByRole("status").getByText("Ready").waitFor();
+  answer();
+  await page.getByText("That link didn't work, but this browser is still connected.").waitFor();
+});
+
+test("pairing links: one pasted while the connection is closing is used", async () => {
+  await page.addInitScript(() => {
+    const { get } = Object.getOwnPropertyDescriptor(WebSocket.prototype, "readyState");
+    Object.defineProperty(WebSocket.prototype, "readyState", { get() { return window.closing ? WebSocket.CLOSING : get.call(this); } });
+  });
+  await page.reload();
+  await page.getByRole("status").getByText("Ready").waitFor();
+  const { code } = auth;
+  await page.evaluate(() => { window.closing = true; });
+  const paired = page.waitForResponse("**/session");
+  await page.goto(`${UI}/#pair=${code}`);
+  assert.equal((await paired).status(), 204);
+  await page.evaluate(() => { window.closing = false; });
+  await page.getByRole("status").getByText("Ready").waitFor();
+});
+
 test("a rejected task keeps the draft and an accepted one clears it", async () => {
   const input = page.getByLabel("Task", { exact: true });
   await page.keyboard.press("Tab");
