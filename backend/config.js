@@ -1,7 +1,7 @@
 import path from "path";
 import os from "os";
 
-export const DATA_DIR = process.env.SURFAGENT_DATA_DIR || path.join(os.homedir(), ".surfagent");
+const DATA_DIR = process.env.SURFAGENT_DATA_DIR || path.join(os.homedir(), ".surfagent");
 
 export const LOGS_DIR = path.join(DATA_DIR, "logs");
 export const VAULT_FILE = path.join(DATA_DIR, "vault.enc");

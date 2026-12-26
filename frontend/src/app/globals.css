@@ -26,7 +26,7 @@
   --scrim: 6 26 20;
   --shadow-overlay: 0 18px 44px rgb(6 26 20 / 0.28);
 
-  /* Fields of the strap: who has control. The same in both themes. */
+  /* Fields of the strap: who has control. The dark theme changes Working and Done. */
   --field-agent: 11 84 64;
   --field-you: 28 74 186;
   --field-needs: 255 196 46;

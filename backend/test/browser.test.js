@@ -200,25 +200,47 @@ test("a crashed tab closes alone, and the other tab keeps what was typed", async
   browser.onState = (state) => states.push(state);
   browser.page = await browser.context.newPage();
   await open("/shop");
+  const { revision } = browser;
   const session = await browser.context.newCDPSession(browser.page);
   session.send("Page.crash").catch(() => {});
   for (let i = 0; i < 50 && !states.length; i++) await new Promise((resolve) => setTimeout(resolve, 100));
   assert.deepEqual(states, ["tab_crashed"]);
   assert.equal(browser.page, first);
+  assert.notEqual(browser.revision, revision, "a plan for the crashed tab could still run");
   assert.equal(browser.context.pages().length, 1);
   assert.equal(await first.locator("input").first().inputValue(), "half@done.example");
 });
 
-test("opening addresses keeps the site's Back working and unsaved text on a jump within the page", async () => {
+test("a crash that takes every tab with it offers a restart", async () => {
+  await open("/shop");
+  const states = [];
+  browser.onState = (state) => states.push(state);
+  const pages = [browser.page, await browser.context.newPage()];
+  for (const page of pages) page.emit("crash", page);
+  for (let i = 0; i < 50 && !states.length; i++) await new Promise((resolve) => setTimeout(resolve, 100));
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.deepEqual(states, ["crashed"]);
+  assert.equal(browser.page, null);
+  await open("/shop");
+});
+
+test("opening addresses keeps the site's Back and Forward working and unsaved text on a jump within the page", async () => {
   await open("/newsletter");
   const list = browser.getUrl();
   await browser.page.locator("input").first().fill("half@done.example");
   await browser.execute({ type: "goto", params: { url: `${list}#more` } });
   assert.equal(await browser.page.locator("input").first().inputValue(), "half@done.example");
   await open("/shop");
-  await browser.page.evaluate(() => history.back());
-  for (let i = 0; i < 50 && !browser.getUrl().startsWith(list); i++) await new Promise((resolve) => setTimeout(resolve, 100));
-  assert.equal(browser.getUrl(), `${list}#more`);
+  const shop = browser.getUrl();
+  const move = async (step, url) => {
+    await browser.page.evaluate((n) => history.go(n), step);
+    for (let i = 0; i < 50 && browser.getUrl() !== url; i++) await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(browser.getUrl(), url);
+    await browser.page.waitForLoadState();
+  };
+  await move(-1, `${list}#more`);
+  await move(1, shop);
+  await move(-1, `${list}#more`);
   await open("/shop");
   assert.ok(await browser.page.locator("#buy").isVisible());
 });
@@ -248,16 +270,19 @@ test("clearing sign-ins isn't undone by a save that was still running", async ()
   assert.equal(fs.existsSync(browser.sessionFile), false);
 });
 
-test("a crashed page is reported, and the next action opens a fresh browser", async () => {
+test("a crashed page is reported, and an agent at work gets a fresh browser", async () => {
   await open("/shop");
+  const { revision } = browser;
   const states = [];
   browser.onState = (state) => states.push(state);
   const session = await browser.context.newCDPSession(browser.page);
   session.send("Page.crash").catch(() => {});
   for (let i = 0; i < 50 && !states.includes("crashed"); i++) await new Promise((resolve) => setTimeout(resolve, 100));
   assert.deepEqual(states, ["crashed"]);
-  await open("/shop");
+  assert.notEqual(browser.revision, revision, "a plan for the crashed page could still run");
+  assert.equal(await browser.detectBlockers(), null);
   assert.deepEqual(states, ["crashed", "ready"]);
+  await open("/shop");
   assert.ok(await browser.page.locator("#buy").isVisible());
 });
 

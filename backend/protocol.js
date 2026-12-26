@@ -1,5 +1,5 @@
 export const MAX_TASK_LENGTH = 2000;
-export const MAX_TEXT_LENGTH = 2000;
+const MAX_TEXT_LENGTH = 2000;
 
 const text = (max, { min = 1 } = {}) => (v) => typeof v === "string" && v.trim().length >= min && v.length <= max;
 const number = (min, max) => (v) => Number.isFinite(v) && v >= min && v <= max;
@@ -29,8 +29,6 @@ const browserActions = {
 
 const commands = {
   ping: {},
-  snapshot: {},
-  run_history: {},
   run_history_reset: {},
   macros_list: {},
   macros_reset: {},

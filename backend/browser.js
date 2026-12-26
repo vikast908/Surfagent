@@ -34,7 +34,7 @@ const FRAME_INTERVAL_MS = 500;
 const EMPTY_PAGE = "about:blank";
 const VIEWPORT = { width: 1366, height: 800 };
 
-export function toHttpUrl(value) {
+function toHttpUrl(value) {
   const text = String(value || "").trim();
   const url = new URL(/^https?:\/\//i.test(text) ? text : `https://${text}`);
   return url.href;
@@ -73,13 +73,14 @@ export class BrowserManager {
     this.context = null;
     this.page = null;
     this.generation = 0;
-    this.revision = 0;          // bumped whenever a person changes the page
+    this.revision = 0;          // bumped when a person or a crash changes the page
     this.navigationHistory = [];
     this.maxHistoryLen = 10;
     this._queue = Promise.resolve();
     this._signal = undefined;
     this._titles = new WeakMap();
-    this._detoured = new WeakSet(); // pages with an empty page in their history, see _open
+    this._crashed = new WeakSet();
+    this._detoured = new WeakMap(); // pages with an empty page in their history, and their last address, see _open
     this._secrets = new Set();
     this._login = null;
     this._onFrame = null;
@@ -112,6 +113,7 @@ export class BrowserManager {
     this.generation++;
     browser.on("disconnected", () => {
       if (this.browser !== browser) return;
+      this.revision++;
       this._forget();
       this.onState("crashed");
     });
@@ -175,27 +177,44 @@ export class BrowserManager {
     page.on("load", refreshTitle);
     page.on("crash", () => this._pageCrashed(page));
     page.on("framenavigated", (frame) => {
-      // A site's Back button skips the empty page that _open left in the history.
-      if (this._detour || !this._detoured.has(page) || frame !== page.mainFrame() || frame.url() !== EMPTY_PAGE) return;
-      page.goBack({ timeout: 5000 }).catch(() => {});
+      if (frame !== page.mainFrame() || !this._detoured.has(page)) return;
+      if (frame.url() !== EMPTY_PAGE) this._detoured.set(page, frame.url());
+      else if (!this._detour) this._skipEmptyPage(page).catch(() => {});
     });
     page.on("close", async () => {
       if (page !== this.page || !this.context) return;
-      const open = this.context.pages().filter((p) => !p.isClosed());
+      const open = this._usablePages();
       try {
         this.page = open.at(-1) || (await this.context.newPage());
       } catch { /* the whole browser is closing */ }
     });
   }
 
+  _usablePages() {
+    return this.context?.pages().filter((p) => !p.isClosed() && !this._crashed.has(p)) ?? [];
+  }
+
+  // A site's Back and Forward buttons skip the empty page that _open left in the history.
+  async _skipEmptyPage(page) {
+    const cameFrom = this._detoured.get(page);
+    const session = await this.context.newCDPSession(page);
+    const { currentIndex, entries } = await session.send("Page.getNavigationHistory");
+    await session.detach();
+    const isForward = entries[currentIndex - 1]?.url === cameFrom && entries[currentIndex + 1]?.url !== cameFrom;
+    await (isForward ? page.goForward({ timeout: 5000 }) : page.goBack({ timeout: 5000 }));
+  }
+
   // A crashed page can't be used again. Other tabs stay open. Without any, the browser is
-  // closed: the app offers a restart, and the agent's next action opens a fresh one by itself.
+  // closed: the app offers a restart, and an agent at work opens a fresh one by itself.
   async _pageCrashed(page) {
-    const others = this.context?.pages().filter((p) => p !== page && !p.isClosed()) ?? [];
+    this._crashed.add(page);
+    if (page === this.page) this.revision++; // a plan made for this page must not run on another
+    const others = this._usablePages();
     if (others.length > 0) {
       if (page === this.page) this.page = others.at(-1);
       await Promise.race([page.close().catch(() => {}), sleep(2000)]);
-      this.onState("tab_crashed");
+      // One crash can take several tabs with it. The last one reports it.
+      if (this._usablePages().length > 0) this.onState("tab_crashed");
       return;
     }
     if (page !== this.page) return;
@@ -212,7 +231,7 @@ export class BrowserManager {
   }
 
   async _switchTab({ tab, index }) {
-    const pages = this.context.pages();
+    const pages = this._usablePages();
     if (tab === "close") {
       if (pages.length <= 1) return "Cannot close the only tab";
       const closing = this.page;
@@ -251,7 +270,7 @@ export class BrowserManager {
     this._detour = true; // the live view keeps the last page instead of flashing an empty one
     try {
       await page.goto(EMPTY_PAGE, options);
-      this._detoured.add(page);
+      this._detoured.set(page, current);
       return await page.goto(address, options);
     } catch (err) {
       if (page.url() === EMPTY_PAGE) await page.goBack({ ...options, timeout: 5000 }).catch(() => {});
@@ -296,7 +315,7 @@ export class BrowserManager {
       const elements = await page.evaluate(visibleTargets);
       const buffer = await page.screenshot({ type: "jpeg", quality: 70, scale: "css" });
       if (page !== this.page || generation !== this.generation || this._detour) return null;
-      const pages = this.context.pages();
+      const pages = this._usablePages();
       return {
         image: buffer.toString("base64"),
         url: page.url(),
@@ -371,7 +390,12 @@ export class BrowserManager {
   // Returns null for a clear page, a blocker, or { type: "check_failed" } when the
   // page could not be inspected. A failed check is never reported as clear.
   async detectBlockers() {
-    if (!this.page) return { type: "check_failed", signal: "The browser is not open" };
+    try {
+      // The agent looks at the page before it acts, so this is where a crashed browser comes back.
+      if (!this.page) await this.exclusive(async () => { if (!this.page) await this.launch(); });
+    } catch (err) {
+      return { type: "check_failed", signal: err.message };
+    }
     const url = this.getUrl().toLowerCase();
     if (url.includes("/sorry/") || /[?&]captcha/.test(url) || url.includes("/challenge/")) {
       return { type: "captcha", signal: "The address is a verification page", needsTakeover: true };

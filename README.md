@@ -99,7 +99,7 @@ Backend config lives in `backend/.env` (copy from `backend/.env.example`); front
 | `ANTHROPIC_API_KEY` | — | Required when provider is `anthropic` |
 | `OPENAI_API_KEY` | — | Required when provider is `openai` |
 | `DEEPSEEK_API_KEY` | — | Required when provider is `deepseek` (OpenAI-compatible, text-only) |
-| `LLM_MODEL` | per-provider | Override the model. The defaults for OpenAI and DeepSeek are `gpt-4o` and `deepseek-chat` |
+| `LLM_MODEL` | per-provider | Override the model. The defaults are `claude-sonnet-5-6`, `gpt-4o` and `deepseek-chat` |
 | `LLM_BASE_URL` | per-provider | Override API base URL (OpenAI-compatible providers) |
 | `LLM_VISION` | `on` (`off` for deepseek) | Feed page screenshots to the model (needs a vision-capable model) |
 | `BROWSER_ENGINE` | `chromium` | `chromium` · `blood` (see [The browser](#the-browser)) |
@@ -137,7 +137,7 @@ Backend config lives in `backend/.env` (copy from `backend/.env.example`); front
 |---------|-------------|
 | **Take control** | Click, scroll and type on the live page, then hand back. Works on a phone-sized screen too |
 | **Approval** | Asks before buying, deleting, sending or submitting, based on the real page control. Each approval covers one action |
-| **Blockers** | A CAPTCHA, payment page or error page hands control to you |
+| **Blockers** | A CAPTCHA, payment page, certificate warning or "access denied" page hands control to you |
 | **Pause and Stop** | Always in the same place, under the live page |
 | **Recovery** | Reconnects to the running task and any open request, and restarts a browser that has crashed |
 
@@ -149,7 +149,7 @@ Backend config lives in `backend/.env` (copy from `backend/.env.example`); front
 | **Stuck detection** | Notices when a page hasn't changed or an action keeps failing, and tries another way |
 | **Form errors** | Reads validation messages and corrects the fields |
 | **Long tasks** | Older steps are condensed into a ledger, so the conversation stays inside a 90k-token budget. A run ends after 30 steps |
-| **Compact page state** | Short element names, no duplicates, and only the changes since the last step |
+| **Compact page state** | Short element names, no duplicates, and limits on how much of a long page is sent |
 
 ### Interface
 
@@ -177,7 +177,7 @@ The agent names controls the way a person would, by their text, role or label, a
 
 - **Encrypted** on your computer with AES-256-GCM, in `~/.surfagent/vault.enc`
 - **Filled only on the exact site** they were saved for. If several match, you choose
-- **Never sent to the model** or written to logs
+- **Passwords are never sent to the model** or written to logs. The model can see a username that shows on the page
 - **Email first, password next** sign-ins work too
 
 Add them under **Settings → Add login**, or tick **Save** when the agent asks you to sign in.
@@ -228,7 +228,9 @@ The look is built around one strap under the live page. Its color says who has c
 | Pale green | `#C4E9D6` | Done |
 | Red | `#A01A1A` | Failed or disconnected |
 
-The font is **Archivo**, bundled with the app. The theme follows your system, or pick one in Settings. Animations take 150-320ms and each one has a purpose.
+These are the light theme's values. In the dark theme, Working is `#10644C` and Done is `#1A4235`.
+
+The font is **Archivo**, bundled with the app. The theme follows your system, or pick one in Settings. Animations take 150-320ms, apart from the loading spinner, and each one has a purpose.
 
 ---
 
@@ -241,7 +243,7 @@ The font is **Archivo**, bundled with the app. The theme follows your system, or
 | Browser | Chromium through Playwright. Blood Browser is optional |
 | LLM | OpenAI GPT-4o · Anthropic Claude · DeepSeek (OpenAI-compatible) |
 | Communication | WebSocket with acknowledged commands and a 15s heartbeat |
-| Streaming | JPEG screenshots at 2fps |
+| Streaming | JPEG screenshots, up to 2 a second |
 | Encryption | AES-256-GCM (Node.js crypto) |
 
 ---
@@ -261,7 +263,7 @@ The font is **Archivo**, bundled with the app. The theme follows your system, or
 
 ## Security
 
-- **Credentials never reach the LLM.** Saved logins are AES-256-GCM encrypted at rest (`~/.surfagent/vault.enc`) and filled directly into the browser — never sent to the model or written to logs. Page state sent to the model says only that a field is filled, not what it contains.
+- **Passwords never reach the LLM.** Saved logins are AES-256-GCM encrypted at rest (`~/.surfagent/vault.enc`) and filled directly into the browser. Passwords, one-time codes and card fields are covered in screenshots. The model can see other text on the page, including usernames, ordinary form fields and dropdown choices.
 - The agent server listens on `127.0.0.1` and accepts one paired browser from an allowed origin. It isn't designed to be exposed to a network.
 - To share the code, use `npm pack` or `git archive`. Zipping the folder includes `backend/.env`, build output and other private files.
 - `backend/.env` (your API keys) is gitignored — never commit it.
@@ -274,7 +276,7 @@ The font is **Archivo**, bundled with the app. The theme follows your system, or
 Contributions are welcome!
 
 1. Read [`GEMINI.md`](GEMINI.md) (engineering standards) and [`docs/UX_SPEC.md`](docs/UX_SPEC.md) (UX standards) before making UI changes.
-2. Make sure `npm test` passes. It runs the backend tests, frontend lint and type checks, and browser tests against a production build. If you change `backend/browser.js` and have Blood Browser, run it with `BROWSER_ENGINE=blood` too.
+2. Make sure `npm test` passes. It runs the backend tests, the frontend lint, type checks and unit tests, and end-to-end tests against a production build. If you change `backend/browser.js` and have Blood Browser, run it with `BROWSER_ENGINE=blood` too.
 3. Keep changes surgical and well-scoped, and never commit secrets.
 
 ---

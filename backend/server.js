@@ -59,14 +59,12 @@ export function createServer({ browser, vault, logger, createAgent, auth, macros
   };
 
   const handlers = {
-    snapshot: (_, ws) => send(ws, "snapshot", controller.snapshot()),
     task: (m) => controller.start(m),
     control: (m) => controls[m.action](m),
     browser_action: (m) => controller.manual(m),
     action_decision: (m) => controller.decide(m),
     credentials: (m) => controller.submitLogin(m),
     credential_choice: (m) => controller.chooseCredential(m),
-    run_history: (_, ws) => send(ws, "run_history", listMessage(runs, "runs")),
     run_history_reset: () => {
       runs.reset();
       broadcast("run_history", listMessage(runs, "runs"));

@@ -18,7 +18,7 @@ Runs on the user's own computer: a local agent server, a browser without a windo
 
 ## Capabilities and Constraints
 - Start, pause, resume, stop and replace a task. Take control and hand back.
-- Approve, skip or personally do a step that is hard to undo. Sign in without the details reaching the AI model.
+- Approve, skip or personally do a step that is hard to undo. Sign in without the password reaching the AI model.
 - History of the last 30 runs, macros (saved tasks), saved logins, chat export, command palette, dark and light themes.
 - The server owns the run status. The client never shows a success the server has not confirmed.
 - Progress is a live list of steps. The number of remaining steps is never known and must not be implied.

@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { SessionAuth, allowedOrigins, loadInstall } from "../auth.js";
+import { Agent } from "../agent.js";
 import { resolveEngine, resolveProvider } from "../config.js";
 import { bloodCommand } from "../blood.js";
 import { BrowserManager } from "../browser.js";
@@ -144,4 +146,31 @@ test("Chromium is the default engine, and each engine keeps its own sign-ins", (
   assert.notEqual(new BrowserManager({ engine: "blood" }).sessionFile, new BrowserManager({ engine: "chromium" }).sessionFile);
   assert.equal(bloodCommand([], { platform: "win32" })[0], "wsl.exe");
   assert.equal(bloodCommand([], { platform: "linux" })[0], "sh");
+});
+
+test("a browser that stops at once is noticed, and closing our side ends one that runs", { skip: process.platform === "win32" && spawnSync("sh", ["-c", "true"]).error !== undefined }, async () => {
+  const script = bloodCommand([], { platform: "linux" })[1][1];
+  const closed = async (args, act = () => {}) => {
+    const child = spawn("sh", ["-c", script, ...args], { stdio: ["pipe", "pipe", "pipe"] });
+    const start = Date.now();
+    const done = new Promise((resolve) => child.once("close", () => resolve(Date.now() - start)));
+    act(child);
+    return Promise.race([done, new Promise((resolve) => setTimeout(resolve, 8000, Infinity).unref())]);
+  };
+  assert.ok(await closed(["no-such-program"]) < 5000);
+  assert.ok(await closed(["sleep", "30"], (child) => setTimeout(() => child.stdin.end(), 300)) < 5000);
+});
+
+test("Claude is asked for the tool without forcing it, and a plan written as text still counts", async () => {
+  const agent = new Agent({ provider: "anthropic", apiKey: "fixture", vision: false });
+  const plan = { plan: "Open it", actions: [{ type: "goto", params: { url: "https://a.example" } }] };
+  let sent, reply;
+  agent.client = { messages: { create: async (body) => { sent = body; return reply; } } };
+  const ask = (content, stop_reason = "tool_use") => { reply = { content, stop_reason }; return agent._callAnthropic(); };
+  assert.deepEqual(JSON.parse(await ask([{ type: "thinking", thinking: "" }, { type: "tool_use", input: plan }])), plan);
+  assert.deepEqual(sent.tool_choice, { type: "auto" });
+  for (const field of ["thinking", "temperature", "top_p", "top_k"]) assert.ok(!(field in sent));
+  assert.deepEqual(JSON.parse(await ask([{ type: "text", text: JSON.stringify(plan) }], "end_turn")), plan);
+  assert.deepEqual(JSON.parse(await ask([{ type: "text", text: "Sure!" }], "end_turn")).actions, []);
+  await assert.rejects(ask([], "refusal"), /declined/);
 });

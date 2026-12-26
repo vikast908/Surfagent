@@ -41,7 +41,7 @@ Confidence: High
 Risk: Payment step requires confirmation  
 
 ## 🧠 Memory Layer
-The pages the agent has visited in this run. Nothing is remembered about the user between runs.
+The pages the agent has visited in this run. The model remembers nothing between runs. Site sign-ins, History, macros and saved logins stay on the computer.
 
 ---
 
@@ -59,15 +59,15 @@ Light by default, dark when the system or the user asks for it. Neutrals carry a
 --accent: #0B5440 (dark #147458)  
 
 ## Fields: who has control
---field-agent: #0B5440, the agent is working  
+--field-agent: #0B5440 (dark #10644C), the agent is working  
 --field-you: #1C4ABA, you have control  
 --field-needs: #FFC42E, it needs an answer from you  
---field-done: #C4E9D6, finished  
+--field-done: #C4E9D6 (dark #1A4235), finished  
 --field-failed: #A01A1A, failed or unreachable  
 
 ## Rules
 - A field fills its whole strap. It is never a small dot, stripe or badge  
-- Yellow appears only when the user has to act, and in text selection  
+- A yellow field appears only when the user has to act. Selected text is yellow too, and so is warning text in the dark theme  
 - One accent. Color = state, not decoration  
 - No pure black  
 
@@ -76,7 +76,7 @@ Light by default, dark when the system or the user asks for it. Neutrals carry a
 # 🔤 4. Typography
 
 ## Font
-Archivo (variable), bundled with the app. The wide cut is only for titles and the state on the strap.  
+Archivo (variable), bundled with the app. The wide cut is only for the large opening lines, the product name, the state on the strap and the approval sheet's heading.  
 There is no monospace face. Data uses tabular numerals.  
 
 ## Scale
@@ -122,7 +122,7 @@ A surface has a border or a shadow, never both. Only things that float have a sh
 # 🔄 8. Motion System
 
 ## Rules
-- 150–320ms  
+- 150–320ms, apart from the loading spinner  
 - No bounce  
 - Functional only: every animation has a row and a purpose in `docs/UX_SPEC.md` §5.3  
 
@@ -136,13 +136,13 @@ A surface has a border or a shadow, never both. Only things that float have a sh
 # 🧠 9. Execution Feed (Enhanced)
 
 Newest step first, in plain words: "Opened makemytrip.com", not the selector.  
-A failed step says what went wrong, and "Adjusting" says what the agent tries next.  
+A failed step says what went wrong, and "Adjusting" says what didn't work and that the agent is trying another way.  
 
 ---
 
 # ⚙️ 10. Blocker Handling UI
 
-The strap turns blue and says why: a CAPTCHA, a payment page, an error page.  
+The strap turns blue and says why: a CAPTCHA, a payment page, a certificate warning, an "access denied" page.  
 The user solves it on the live page and hands back. The agent continues from there.  
 
 ---

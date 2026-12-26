@@ -8,12 +8,12 @@ This document codifies the "Strict Standards" for the SurfAgent codebase. All fu
 
 ### 1.1 Type Safety (Frontend)
 - **Zero `any` Policy:** Use of `any` is strictly prohibited. Always define explicit interfaces or use `unknown` with type guards.
-- **Strict Linting:** The build must pass `npm run build` with zero warnings or errors.
+- **Strict Linting:** The build must pass `npm run build --prefix frontend` with zero warnings or errors.
 - **Hook Integrity:** WebSocket and State hooks must maintain stable references (`useCallback`, `useRef`) to prevent unnecessary re-renders.
 - **Accessibility & Motion:** Dialogs trap focus and restore it on close; honor `prefers-reduced-motion` and `prefers-reduced-transparency`; meaning never relies on color or motion alone.
 
 ### 1.2 Reliability (Backend)
-- **Robust Parsing:** Never use loose regex for LLM output parsing. Always use index-based boundary detection and strict schema validation.
+- **Robust Parsing:** The model answers through a tool call. Read it with `JSON.parse` and check every action with `agentActionError` in `backend/protocol.js`. Never pull actions out of free text with a regex.
 - **Action Validation:** Every action must be validated before execution. Dropping malformed actions is preferred over crashing.
 - **State Awareness:** The agent must always observe the page state before and after actions. Never assume success.
 - **Execution Mode:** The agent's browser has no window: the live view streams into the UI, which is the control surface for manual intervention. For a visible Chromium window when debugging, set `HEADLESS=false`.

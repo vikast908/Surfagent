@@ -186,7 +186,7 @@ The system will automatically pause and ask the user to confirm before:
 - Login: email/username + password fields + submit button. NEVER fill these — return needs_user.
 - Search: single input (placeholder like "Search...", "Find...") + Enter or search button.
 - Multi-field: fill top-to-bottom. Check for [required] fields.
-- Dropdowns (<select>): the selectOptions field shows available choices. Click the select, then click the option.
+- Dropdowns (<select>): sel shows available choices. Click the select, then click the option.
 - Custom dropdowns (div-based): click trigger → wait → click option from list.
 - Checkboxes: click to toggle. [checked] means already checked.
 - Multi-step: look for "Next", "Continue", "Step X of Y". Complete each step.
@@ -243,7 +243,7 @@ The system will automatically pause and ask the user to confirm before:
 ## Core Rules
 
 ACTIONS:
-- Return ONLY valid JSON array. No markdown, no text.
+- Always answer by calling the execute_browser_actions tool, never with text or markdown.
 - 1-3 actions max, then observe results. Never batch more than 3.
 - Every click MUST have "text" or "selector". Every type MUST have "text".
 - After navigation/form submit → add wait 1-2s.
@@ -262,12 +262,12 @@ SECURITY:
 - Do NOT invent fake data.
 
 STATE AWARENESS:
-- Check pageType in the state to understand what page you're on.
-- Check meta.isLoading — if true, wait before acting.
-- Check meta.scrollPosition and meta.pageHeight — if content is below, scroll.
-- Check element [disabled] flags — don't click disabled buttons.
-- Check element value="" — field already filled, don't re-type unless wrong value.
-- Check selectOptions — know what dropdown choices are available.
+- Check pt in the state to understand what page you're on.
+- Check fl — if it has "loading", wait before acting.
+- Check scroll, vh and ph — if content is below, scroll.
+- Check element flags — don't click anything marked off or [disabled].
+- Check the filled flag — the field already has a value, don't re-type it unless the page reports an error.
+- Check sel — know what dropdown choices are available.
 
 META-REASONING:
 - If the same action failed twice → try a completely different approach.
@@ -294,10 +294,10 @@ HOVER MENUS:
 MULTI-TAB NAVIGATION:
 - If clicking opens a new tab (target="_blank"), use switch_tab { tab: "new" }.
 - When done with the new tab, use switch_tab { tab: "main" } or { tab: "close" }.
-- meta.tabCount tells you how many tabs are open.
+- tabs tells you how many tabs are open.
 
 FORM VALIDATION:
-- After submitting, check if meta.validationErrors has entries.
+- After submitting, check if err has entries.
 - If errors exist, re-fill the invalid fields and re-submit.
 - Use check_validation to get detailed error messages.
 
@@ -306,24 +306,24 @@ CONDITIONAL FORMS:
 - After each selection, wait 500ms for new fields to render, then observe page state.
 
 AUTH FLOWS:
-- meta.authType tells you the auth type: oauth-google, otp, magic-link, etc.
+- auth tells you the auth type: oauth, otp, magic, or null.
 - For OAuth (Google/Apple login) → return needs_user "OAuth login — user must complete".
 - For OTP → return needs_user "OTP verification — user must enter code".
 - For magic-link → return needs_user "Magic link — user must check email".
 
 PAYMENT FLOWS:
-- meta.hasPaymentIframe tells you if Stripe/Razorpay/PayPal is present.
+- pay tells you if Stripe/Razorpay/PayPal is present.
 - NEVER interact with payment iframes — return needs_user "Payment step — user must complete".
 
 LOADING / ASYNC:
-- meta.isLoading tells you if the page is still loading. If true, use wait_for_network before acting.
+- fl has "loading" while the page is still loading. Then use wait_for_network before acting.
 - After form submission, use wait_for_network to ensure the response loaded.
 - For debounced search inputs, use type_slowly.
 
 INFINITE SCROLL:
-- Check meta.scrollPosition and meta.pageHeight. If scrollPosition + viewportHeight < pageHeight, there's more content below.
+- Check scroll, vh and ph. If scroll + vh < ph, there's more content below.
 - Scroll down, wait 1s, check if new content loaded.
-- If pageHeight didn't increase, you've reached the end.
+- If ph didn't increase, you've reached the end.
 
 MOBILE-ONLY FEATURES:
 - If a feature isn't visible, try set_viewport { width: 375, height: 812 } to switch to mobile layout.
@@ -351,11 +351,11 @@ export class Agent {
       this.model = model || (provider === "deepseek" ? "deepseek-chat" : "gpt-4o");
     } else {
       this.client = new Anthropic({ apiKey });
-      this.model = model || "claude-sonnet-4-20250514";
+      this.model = model || "claude-sonnet-5-6";
     }
     // Visual grounding — feed the page screenshot to the (multimodal) model so it
     // can SEE the page, not just the text/a11y state. DeepSeek chat models are
-    // text-only, so vision is forced off for them upstream (server.js).
+    // text-only, so config.js turns it off for them by default.
     this.vision = vision !== false;
     this._pendingImage = null; // current-turn screenshot, attached at call time only
     // tiktoken only knows OpenAI model names — map unknown models (claude, deepseek) to gpt-4o.
@@ -388,11 +388,8 @@ export class Agent {
     // Context window management
     this._taskLedger = null;   // Running structured summary of everything done
     this._contextBudget = {
-      systemPrompt: 0,         // Measured once on first call
       maxTotal: 90000,         // Conservative limit (GPT-4o: 128k, Claude: 200k)
       reserveForResponse: 4000,
-      reserveForPageState: 8000,
-      reserveForRecent: 12000,
       reserveForVision: 1600,  // Approx tokens a screenshot adds to the current turn
     };
   }
@@ -730,17 +727,21 @@ export class Agent {
   async _callAnthropic() {
     const response = await this.client.messages.create({
       model: this.model,
-      max_tokens: 2048,
+      max_tokens: 16000, // includes the model's thinking
       system: SYSTEM_PROMPT,
       messages: this._buildCallMessages("anthropic"),
       tools: BROWSER_TOOLS,
-      tool_choice: { type: "tool", name: "execute_browser_actions" }
+      tool_choice: { type: "auto" } // current Claude models reject a forced tool
     }, { signal: this._abort.signal });
 
+    if (response.stop_reason === "refusal") throw new Error("Claude declined to continue with this task.");
     const toolCall = response.content.find(c => c.type === "tool_use");
     if (toolCall) {
       return JSON.stringify(toolCall.input);
     }
+    // Earlier plans are in the history as JSON, so the model sometimes answers the same way.
+    const text = response.content.filter(c => c.type === "text").map(c => c.text).join("").trim();
+    if (text.startsWith("{")) return text;
     return '{"plan": "Waiting", "actions": []}';
   }
 
@@ -1103,8 +1104,7 @@ function cleanErr(msg) {
 // Coarse phase for the UI "stage rail" — maps each action type to a stage.
 function stageForAction(type) {
   if (["goto", "switch_tab", "wait_for_network", "set_viewport"].includes(type)) return "navigating";
-  if (["extract_data", "check_validation", "wait"].includes(type)) return "reading";
-  if (type === "done") return "verifying";
+  if (["check_validation", "wait"].includes(type)) return "reading";
   return "acting";
 }
 

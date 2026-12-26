@@ -14,8 +14,6 @@ const PATHS = {
   download: "M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4",
   send: "M4.5 10.5L12 3m0 0l7.5 7.5M12 3v18",
   search: "M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z",
-  refresh: "M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15",
-  history: "M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z",
   pause: "M9 5v14M15 5v14",
   hand: "M7 11V6.5a1.5 1.5 0 013 0V11m0-1V4.5a1.5 1.5 0 013 0V10m0 .5v-5a1.5 1.5 0 013 0V12m0-3.5a1.5 1.5 0 013 0V14a7 7 0 01-7 7h-.5a7 7 0 01-5.6-2.8L4.2 15a1.6 1.6 0 012.4-2.1L8 14",
   stop: "M6.5 6.5h11v11h-11z",
@@ -60,14 +58,12 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
   );
 });
 
-export function IconButton({ icon, label, active, danger, className = "", ...rest }: ButtonHTMLAttributes<HTMLButtonElement> & {
-  icon: IconName; label: string; active?: boolean; danger?: boolean;
+export function IconButton({ icon, label, danger, className = "", ...rest }: ButtonHTMLAttributes<HTMLButtonElement> & {
+  icon: IconName; label: string; danger?: boolean;
 }) {
   return (
     <button type="button" aria-label={label} title={label}
-      className={`inline-flex items-center justify-center min-h-control min-w-control rounded-btn border border-transparent transition duration-150 active:translate-y-px disabled:opacity-50 disabled:cursor-not-allowed ${
-        active ? "bg-accent text-on-accent" : "text-text-muted hover:bg-bg-elevated"
-      } ${danger ? "hover:text-error" : "hover:text-text-primary"} ${className}`} {...rest}>
+      className={`inline-flex items-center justify-center min-h-control min-w-control rounded-btn border border-transparent transition duration-150 active:translate-y-px disabled:opacity-50 disabled:cursor-not-allowed text-text-muted hover:bg-bg-elevated ${danger ? "hover:text-error" : "hover:text-text-primary"} ${className}`} {...rest}>
       <Icon name={icon} className="w-5 h-5" />
     </button>
   );

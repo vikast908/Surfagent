@@ -7,8 +7,9 @@ const START_TIMEOUT_MS = 20000;
 const INSTALL_HINT = 'Run "npm run install:blood" to install it.';
 
 // Becomes the browser, and ends it once our side of stdin closes. A crash or a
-// forced stop of SurfAgent therefore never leaves a browser running.
-const RUN = 'exec 3<&0; (cat <&3 >/dev/null; kill $$) 2>/dev/null & exec "$0" "$@" 3<&- </dev/null';
+// forced stop of SurfAgent therefore never leaves a browser running. The watcher keeps no
+// output open, so a browser that stops by itself is noticed right away.
+const RUN = 'exec 3<&0; (cat <&3; kill $$) >/dev/null 2>&1 & exec "$0" "$@" 3<&- </dev/null';
 
 // Blood Browser has no server mode on Windows, so there it runs in its own WSL distribution.
 export function bloodCommand(args, { platform = process.platform } = {}) {
