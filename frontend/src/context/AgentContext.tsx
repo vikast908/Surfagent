@@ -57,6 +57,7 @@ function useAgentState() {
         break;
       case "browser_state":
         setBrowser({ state: message.state, generation: message.generation });
+        if (message.tabCrashed) setNotice("A browser tab crashed and was closed. The other tabs are still open.");
         break;
       case "screenshot":
         setFrame((current) => (current && message.generation < current.generation ? current : message));

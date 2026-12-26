@@ -31,6 +31,7 @@ const SENSITIVE_PATH = /\/(delete|remove|purchase|unsubscribe|deactivate|cancel)
 const SECRET_FIELDS = 'input[type="password"], input[autocomplete*="password"], input[autocomplete="one-time-code"], input[autocomplete^="cc-"], [data-surfagent-secret]';
 const ACTION_TIMEOUT_MS = 60000;
 const FRAME_INTERVAL_MS = 500;
+const EMPTY_PAGE = "about:blank";
 const VIEWPORT = { width: 1366, height: 800 };
 
 export function toHttpUrl(value) {
@@ -78,6 +79,7 @@ export class BrowserManager {
     this._queue = Promise.resolve();
     this._signal = undefined;
     this._titles = new WeakMap();
+    this._detoured = new WeakSet(); // pages with an empty page in their history, see _open
     this._secrets = new Set();
     this._login = null;
     this._onFrame = null;
@@ -138,9 +140,12 @@ export class BrowserManager {
   }
 
   async saveSessionState() {
-    if (!this.context) return;
+    const { context } = this;
+    if (!context) return;
     try {
-      writeFileAtomic(this.sessionFile, JSON.stringify(await this.context.storageState()));
+      const state = JSON.stringify(await context.storageState());
+      // A slow save must not overwrite what a later browser saved or the user cleared.
+      if (this.context === context) writeFileAtomic(this.sessionFile, state);
     } catch (err) {
       console.warn("[Browser] Failed to save session state:", err.message);
     }
@@ -169,6 +174,11 @@ export class BrowserManager {
     page.on("domcontentloaded", refreshTitle);
     page.on("load", refreshTitle);
     page.on("crash", () => this._pageCrashed(page));
+    page.on("framenavigated", (frame) => {
+      // A site's Back button skips the empty page that _open left in the history.
+      if (this._detour || !this._detoured.has(page) || frame !== page.mainFrame() || frame.url() !== EMPTY_PAGE) return;
+      page.goBack({ timeout: 5000 }).catch(() => {});
+    });
     page.on("close", async () => {
       if (page !== this.page || !this.context) return;
       const open = this.context.pages().filter((p) => !p.isClosed());
@@ -178,9 +188,16 @@ export class BrowserManager {
     });
   }
 
-  // A crashed page can't be used again, so the whole browser is closed. The app then
-  // offers a restart, and the agent's next action opens a fresh browser by itself.
+  // A crashed page can't be used again. Other tabs stay open. Without any, the browser is
+  // closed: the app offers a restart, and the agent's next action opens a fresh one by itself.
   async _pageCrashed(page) {
+    const others = this.context?.pages().filter((p) => p !== page && !p.isClosed()) ?? [];
+    if (others.length > 0) {
+      if (page === this.page) this.page = others.at(-1);
+      await Promise.race([page.close().catch(() => {}), sleep(2000)]);
+      this.onState("tab_crashed");
+      return;
+    }
     if (page !== this.page) return;
     // Saving can stall on a dead page, so it gets two seconds.
     await Promise.race([this.saveSessionState(), sleep(2000)]);
@@ -213,18 +230,31 @@ export class BrowserManager {
     return this.page?.url() || "about:blank";
   }
 
-  // Blood Browser can scramble or stall a page that is opened while the last one is
-  // still loading. Passing through an empty page ends the old one first.
   async _goto(address) {
+    try {
+      return await this._open(address);
+    } catch (err) {
+      if (this.engine !== "blood" || !err.message.includes("ERR_BLOCKED_BY_CLIENT")) throw err;
+      throw new Error("Blood Browser blocked this address. If it's on this computer or your local network, set BLOOD_PRIVATE_NETWORKS=on in backend/.env and start SurfAgent again.");
+    }
+  }
+
+  // Blood Browser can scramble or stall a page that is opened while the last one is
+  // still loading. Passing through an empty page ends the old one first. (Replacing the
+  // empty page with location.replace would lose the site's strict cookies.)
+  async _open(address) {
     const page = this.page;
     const options = { waitUntil: "domcontentloaded", timeout: 15000 };
-    if (this.engine !== "blood" || page.url() === "about:blank") return page.goto(address, options);
+    const [current, target] = [page.url(), address].map((url) => url.split("#")[0]);
+    const isJump = current === target && address.includes("#");
+    if (this.engine !== "blood" || current === EMPTY_PAGE || isJump) return page.goto(address, options);
     this._detour = true; // the live view keeps the last page instead of flashing an empty one
     try {
-      await page.goto("about:blank", options);
+      await page.goto(EMPTY_PAGE, options);
+      this._detoured.add(page);
       return await page.goto(address, options);
     } catch (err) {
-      await page.goBack({ ...options, timeout: 5000 }).catch(() => {});
+      if (page.url() === EMPTY_PAGE) await page.goBack({ ...options, timeout: 5000 }).catch(() => {});
       throw err;
     } finally {
       this._detour = false;

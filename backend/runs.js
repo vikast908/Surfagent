@@ -196,7 +196,9 @@ export class RunController {
   }
 
   browserChanged(state) {
-    if (this.browserState !== "restarting") this._setBrowserState(state === "crashed" ? "failed" : "ready");
+    if (state === "tab_crashed") {
+      this.emit("browser_state", { state: this.browserState, generation: this.browser.generation, tabCrashed: true });
+    } else if (this.browserState !== "restarting") this._setBrowserState(state === "crashed" ? "failed" : "ready");
   }
 
   _setBrowserState(state) {

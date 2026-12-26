@@ -21,7 +21,10 @@ export function bloodCommand(args, { platform = process.platform } = {}) {
 export async function launchBlood() {
   const token = crypto.randomBytes(32).toString("hex");
   // The token keeps other programs on this computer out, and turns off file access.
-  const [command, args] = bloodCommand(["serve", "--cdp", "--port=0", "--no-first-page", "--allow-private-networks"]);
+  const flags = ["serve", "--cdp", "--port=0", "--no-first-page"];
+  // Without this, no page can reach this computer or the local network.
+  if (process.env.BLOOD_PRIVATE_NETWORKS?.toLowerCase() === "on") flags.push("--allow-private-networks");
+  const [command, args] = bloodCommand(flags);
   const child = spawn(command, args, {
     env: { ...browserEnv(), BLOOD_BROWSER_TOKEN: token },
     stdio: ["pipe", "pipe", "pipe"],

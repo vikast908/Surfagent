@@ -58,7 +58,7 @@ export type ServerMessage =
   | ({ type: "snapshot" } & Snapshot)
   | ({ type: "run_event" } & RunEvent)
   | { type: "run_status"; runId: string; goal: string; status: RunStatus; pending: Pending | null }
-  | { type: "browser_state"; state: BrowserState; generation: number }
+  | { type: "browser_state"; state: BrowserState; generation: number; tabCrashed?: boolean }
   | ({ type: "screenshot" } & Frame)
   | { type: "run_history"; status: ListStatus; runs: RunRecord[]; error?: string }
   | { type: "macros_list"; status: ListStatus; macros: Macro[]; error?: string }

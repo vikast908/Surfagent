@@ -188,7 +188,7 @@ Every command shows as pending until the server confirms it, and failures appear
 - **Pause / Resume / Stop** — shown only when they apply. Stop reads "Stopping" until the browser is free, and stays in one place when the other buttons change.
 - **Restart browser** — a labelled button after the address, because an arrow icon reads as reloading the page; confirm; keeps site sign-ins; the frame dims until the new browser is ready; a failure offers Restart again.
 - **Clear cookies and sign-ins** (Settings) — confirm; restarts signed out; saved logins are kept.
-- **Switch tab / open address** — roving tab focus with `←/→/Home/End`; available with control or when no task runs.
+- **Switch tab / open address** — roving tab focus with `←/→/Home/End`; available with control or when no task runs. If one of several tabs crashes, only that tab closes and the banner says so.
 - **Copy message** — icon and accessible name change to Copied, or say the copy failed.
 - **Export chat** — JSON download of the visible chat.
 - **Clear chat** — confirm, then an 8s Undo that pauses on hover and focus. The run, open requests and History are untouched, and Undo keeps messages that arrived since.
@@ -349,7 +349,7 @@ production quality, not demo."*
 ## 11. Changelog
 - **v3.0.2 (2026-12-26):** The agent can use Blood Browser instead of Chromium. A page that crashes shows the existing
   "The browser isn't running" card with **Restart browser** instead of freezing the live view, and the agent's next
-  action opens a fresh browser. While an address opens in Blood Browser, the live view keeps the last page.
+  action opens a fresh browser. When other tabs are open, only the crashed tab closes and the banner says so. While an address opens in Blood Browser, the live view keeps the last page.
 - **v3.0.1 (2026-12-26):** Review fixes. The approval sheet leaves the live page visible on short phones, offers
   Reconnect, and closes when the task is stopping. Scrolling moves the part of the page under the pointer. New
   messages don't move the chat while the user reads older ones. See details opens the run that just ended. A

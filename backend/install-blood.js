@@ -56,13 +56,17 @@ async function installOnWindows() {
   if (isCurrent(inDistro(["blood-browser", "version"], { quiet: true }))) return "already installed";
   const names = wsl(["-l", "-q"], { quiet: true }).stdout.split(/\r?\n/).map((name) => name.trim());
   const [asset, sha256] = BUILDS["linux-x64"];
+  const folder = path.join(BLOOD_DIR, "distro");
+  if (names.includes(BLOOD_DISTRO) && !fs.existsSync(folder)) {
+    throw new Error(`A WSL distribution named "${BLOOD_DISTRO}" already exists and wasn't made by this installer, so it was left alone.`);
+  }
   if (!names.includes(BLOOD_DISTRO)) {
     const image = path.join(BLOOD_DIR, "ubuntu-base.tar.gz");
     fs.mkdirSync(BLOOD_DIR, { recursive: true });
     fs.writeFileSync(image, await download(UBUNTU.url, UBUNTU.sha256));
     // Version 1 needs no virtualization and shares the network with Windows.
     try {
-      wsl(["--import", BLOOD_DISTRO, path.join(BLOOD_DIR, "distro"), image, "--version", "1"]);
+      wsl(["--import", BLOOD_DISTRO, folder, image, "--version", "1"]);
     } finally {
       fs.rmSync(image, { force: true });
     }

@@ -53,7 +53,8 @@ sign-in file. Blood Browser is optional because it is new and has had no securit
 `backend/blood.js` starts it on a free local port with a random token, and on Windows inside the WSL distribution
 `surfagent-browser`. `backend/install-blood.js` (`npm run install:blood`) installs it: change the version and all
 SHA-256 values together. It needs Playwright 1.66.1 or later, because `window.open` hangs with older versions. Open
-addresses through `BrowserManager._goto`, which works around a Blood Browser bug. After a change to `browser.js`, run
+addresses through `BrowserManager._goto`, which works around a Blood Browser bug. Blood Browser blocks local addresses unless
+`BLOOD_PRIVATE_NETWORKS=on`, which the tests set. After a change to `browser.js`, run
 `backend/test/browser.test.js` and `backend/e2e/app.mjs` with both engines. The end-to-end tests always use
 Chromium as the *user's* browser.
 

@@ -103,6 +103,7 @@ Backend config lives in `backend/.env` (copy from `backend/.env.example`); front
 | `LLM_BASE_URL` | per-provider | Override API base URL (OpenAI-compatible providers) |
 | `LLM_VISION` | `on` (`off` for deepseek) | Feed page screenshots to the model (needs a vision-capable model) |
 | `BROWSER_ENGINE` | `chromium` | `chromium` · `blood` (see [The browser](#the-browser)) |
+| `BLOOD_PRIVATE_NETWORKS` | `off` | Blood Browser only: `on` lets pages reach this computer and your local network, for example a site you're developing |
 | `HEADLESS` | `true` | Chromium only: `false` opens a real window for debugging |
 | `PORT` | `8080` | Agent server port (listens on this computer only) |
 | `FRONTEND_PORT` | `3000` | Web app port. Set it in your shell when using `npm start` |
