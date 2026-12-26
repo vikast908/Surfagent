@@ -116,6 +116,25 @@ test("pairing: the code leaves the address bar, and an unpaired browser is asked
   await other.context().close();
 });
 
+test("pairing links: a bad one says why, and one pasted into the open tab connects", async () => {
+  const context = await chrome.newContext();
+  const other = await context.newPage();
+  other.setDefaultTimeout(8000);
+  const error = other.getByText("isn't valid any more");
+  await other.goto(`${UI}/#pair=wrong`);
+  await error.waitFor();
+  assert.equal(new URL(other.url()).hash, "");
+  await other.reload();
+  await other.getByRole("heading", { name: "Connect this browser" }).waitFor();
+  assert.equal(await error.count(), 0);
+  await other.goto(`${UI}/#pair=still-wrong`);
+  await error.waitFor();
+  await other.goto(`${UI}/#pair=${auth.code}`);
+  await other.getByPlaceholder("Describe a task").waitFor();
+  assert.equal(new URL(other.url()).hash, "");
+  await context.close();
+});
+
 test("a rejected task keeps the draft and an accepted one clears it", async () => {
   const input = page.getByLabel("Task", { exact: true });
   await page.keyboard.press("Tab");
@@ -192,9 +211,12 @@ test("manual control: clicks land where aimed, local fields keep their keys, Esc
   await button("Take control").click();
   await button("Hand back").waitFor();
   const surface = page.getByTestId("browser-surface");
-  await page.getByRole("button", { name: "Click Note" }).click();
-  await surface.focus();
-  await page.keyboard.type("hi there");
+  const note = page.getByRole("button", { name: "Click Note" });
+  await note.click();
+  await page.keyboard.type("hi ");
+  await note.focus();
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("there");
   await page.waitForFunction(() => true);
   await browser.settled();
   assert.equal(await browser.page.inputValue("#note"), "hi there");

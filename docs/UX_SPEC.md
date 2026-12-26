@@ -104,7 +104,8 @@ drives the page. 8 *Failure* a refused action appears in the banner. 9 *Recovery
 the page. 10 *Undo* hand back. 11 *Empty* n/a. 12 *Offline* page input is disabled. 13 *Permission* the
 server refuses page input while the agent has control. 14 *Latency* frames about every 500ms.
 15 *Accessibility* each visible page control is a labelled button over the frame; the text bar has Type,
-Enter and Tab. 16 *Keyboard* keys go to the page only while the page itself has focus. `Tab` moves on
+Enter and Tab. 16 *Keyboard* keys go to the page only while the page itself has focus, and
+activating a page control moves focus to the page so typing follows. `Tab` moves on
 through SurfAgent, `Esc` hands back, and Ctrl/Cmd/Alt shortcuts are left alone. 17 *Pointer* clicks use
 the displayed frame's own scale. 18 *Mobile* switches to Browser; the text bar covers typing.
 19 *Telemetry* `control_takeover`, `control_handback`. 20 *Return later* control is kept. After handing
@@ -118,6 +119,8 @@ refuses, the draft stays.
 are noticed. The status reads Reconnecting and the last frame is dimmed, not blanked. Unconfirmed
 commands fail with a message. After the last try, Reconnect is in the banner, the browser pane and the
 palette. Being offline has its own text. A browser that isn't paired sees the connect screen.
+Opening a link that no longer works shows the reason there, and a new link pasted into the same tab
+connects without a reload.
 
 **J5 · Sign in** — The card names the site and shows its real fields by type. One matching saved login is
 used automatically; several are offered as choices. Matching is by exact origin. Saving is off by
@@ -279,6 +282,8 @@ Flag any dead end, silent load, missing recovery, or motion-only meaning. Output
 production quality, not demo."*
 
 ## 11. Changelog
+- **v2.2.1 (2026-12-26):** After clicking a page control in manual mode, typing goes to the page. A failed
+  pairing link explains itself, and a link pasted into an open tab connects.
 - **v2.2 (2026-12-26):** Implemented the full-stack audit. The server owns run status and confirms every
   command; reconnecting restores open requests. Added pairing, exact-origin sign-in, approvals bound to
   one target, `incomplete`/`stopped`/`failed` outcomes, damaged-file recovery and session clearing.

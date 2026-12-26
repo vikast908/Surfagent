@@ -82,7 +82,7 @@ export function Field({ id, label, error, hint, ...input }: InputHTMLAttributes<
     <div>
       <label htmlFor={id} className="block text-xs font-medium text-text-secondary mb-1">{label}</label>
       <input id={id} aria-invalid={Boolean(error)} aria-describedby={error || hint ? `${id}-note` : undefined} className={inputClass} {...input} />
-      {(error || hint) && <p id={`${id}-note`} className={`mt-1 text-xs ${error ? "text-error" : "text-text-muted"}`}>{error || hint}</p>}
+      {(error || hint) && <p id={`${id}-note`} role={error ? "alert" : undefined} className={`mt-1 text-xs ${error ? "text-error" : "text-text-muted"}`}>{error || hint}</p>}
     </div>
   );
 }

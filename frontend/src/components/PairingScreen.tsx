@@ -3,23 +3,19 @@
 import { useState } from "react";
 import { Button, Field } from "@/components/ui";
 
-export default function PairingScreen({ onPair }: { onPair: (code: string) => Promise<void> }) {
+export default function PairingScreen({ onPair, error }: { onPair: (code: string) => Promise<void>; error: string }) {
   const [code, setCode] = useState("");
-  const [error, setError] = useState("");
+  const [missing, setMissing] = useState("");
   const [busy, setBusy] = useState(false);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     const value = code.trim().split("pair=").pop()!;
-    if (!value) return setError("Paste the link or code from the terminal.");
+    if (!value) return setMissing("Paste the link or code from the terminal.");
     setBusy(true);
-    setError("");
-    try {
-      await onPair(value);
-    } catch (err) {
-      setError((err as Error).message);
-      setBusy(false);
-    }
+    setMissing("");
+    await onPair(value);
+    setBusy(false);
   };
 
   return (
@@ -30,7 +26,7 @@ export default function PairingScreen({ onPair }: { onPair: (code: string) => Pr
           SurfAgent accepts one browser at a time. Open the newest link printed in the terminal where SurfAgent is running, or paste it here.
           Connecting here disconnects any other browser.
         </p>
-        <Field id="pair-code" label="Link or code" value={code} onChange={(e) => setCode(e.target.value)} error={error} autoComplete="off" spellCheck={false} autoFocus />
+        <Field id="pair-code" label="Link or code" value={code} onChange={(e) => setCode(e.target.value)} error={missing || error} autoComplete="off" spellCheck={false} autoFocus />
         <Button type="submit" tone="primary" busy={busy} className="w-full">Connect</Button>
       </form>
     </main>
